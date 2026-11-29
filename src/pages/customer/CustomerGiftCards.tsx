@@ -5,7 +5,10 @@ import {
   type CustomerGiftCard,
 } from '../../services/CustomerGiftCardService';
 import { getAuthorizeNetPublicKey } from '../../services/SettingsService';
-import { loadAcceptJS, tokenizeCard } from '../../services/PaymentService';
+import { loadAcceptJS } from '../../services/PaymentService';
+import CardPaymentForm, { type CardPaymentFormHandle } from '../../components/payments/CardPaymentForm';
+import type { PaymentChargeRequest, PaymentChargeResponse } from '../../types/Payment.types';
+import type { GiftCardPurchaseRequest, GiftCardPurchaseResponse } from '../../services/CustomerGiftCardService';
 import axios from 'axios';
 import { API_BASE_URL } from '../../utils/storage';
 import Toast from '../../components/ui/Toast';
@@ -44,9 +47,13 @@ const CustomerGiftCards = () => {
     [me?.first_name, me?.last_name].filter(Boolean).join(' '),
   );
   const [purchaserEmail, setPurchaserEmail] = useState(me?.email ?? '');
-  const [cardNumber, setCardNumber] = useState('');
-  const [expiry, setExpiry] = useState('');
-  const [cvc, setCvc] = useState('');
+  // Shared card form (ARCHITECTURE.md §14): Authorize.Net or PayPal, chosen by the server.
+  const cardFormRef = useRef<CardPaymentFormHandle>(null);
+  const [cardComplete, setCardComplete] = useState(false);
+  const [processorPays, setProcessorPays] = useState(false);
+  const [cardFormKey, setCardFormKey] = useState(0);
+  // The purchase being charged; submitGiftCardCharge sends it with the card form's request.
+  const purchaseRef = useRef<{ base: GiftCardPurchaseRequest; giftCardId: number; result: GiftCardPurchaseResponse | null } | null>(null);
   const [apiLoginId, setApiLoginId] = useState('');
   const [clientKey, setClientKey] = useState('');
   const [gatewayReady, setGatewayReady] = useState(false);
@@ -163,16 +170,18 @@ const CustomerGiftCards = () => {
       try {
         const res = await getAuthorizeNetPublicKey(Number(buyLocationId));
         if (cancelled) return;
-        if (!res?.api_login_id) {
-          setGatewayError('Card payment is not set up for this location yet. Please choose another, or buy in store.');
-          return;
+        // Without Authorize.Net keys the card form moves the purchase to PayPal on its own.
+        if (res?.api_login_id) {
+          setApiLoginId(res.api_login_id);
+          setClientKey(res.client_key || res.api_login_id);
+          await loadAcceptJS((res.environment as 'sandbox' | 'production') || 'sandbox');
+        } else {
+          setApiLoginId('');
         }
-        setApiLoginId(res.api_login_id);
-        setClientKey(res.client_key || res.api_login_id);
-        await loadAcceptJS((res.environment as 'sandbox' | 'production') || 'sandbox');
-        if (!cancelled) setGatewayReady(true);
       } catch {
-        if (!cancelled) setGatewayError('We could not reach the card processor. Please try again in a moment.');
+        if (!cancelled) setApiLoginId('');
+      } finally {
+        if (!cancelled) setGatewayReady(true);
       }
     })();
     return () => { cancelled = true; };
@@ -182,52 +191,78 @@ const CustomerGiftCards = () => {
   const amountValid =
     Number.isFinite(effectiveAmount) && effectiveAmount >= MIN_CUSTOM && effectiveAmount <= MAX_CUSTOM;
 
-  const [expMonth, expYear] = (() => {
-    const parts = expiry.split('/');
-    const m = (parts[0] ?? '').trim();
-    const y = (parts[1] ?? '').trim();
-    return [m, y.length === 2 ? `20${y}` : y];
-  })();
-
-  const cardDigits = cardNumber.replace(/\D/g, '');
   const noLocations = locationsLoaded && locations.length === 0;
   const purchaseBlockedMessage = noLocations
     ? "Gift cards aren't sold online right now. Please call the venue to buy one."
     : gatewayError;
-  const canBuy =
-    gatewayReady && buyLocationId !== '' && !noLocations && amountValid && !buying &&
+  const detailsValid =
+    gatewayReady && buyLocationId !== '' && !noLocations && amountValid &&
     purchaserName.trim().length > 1 &&
-    /.+@.+\..+/.test(purchaserEmail) &&
-    cardDigits.length >= 13 && expMonth.length > 0 && expYear.length === 4 && cvc.length >= 3;
+    /.+@.+\..+/.test(purchaserEmail);
+  // With PayPal's card button the card is typed in PayPal's form after the click.
+  const canBuy = detailsValid && !buying && (cardComplete || processorPays);
+
+  const submitGiftCardCharge = useCallback(async (req: PaymentChargeRequest): Promise<PaymentChargeResponse> => {
+    const purchase = purchaseRef.current!;
+    const res = await customerGiftCardService.purchaseGiftCard({
+      ...purchase.base,
+      processor: req.processor,
+      routing_key: req.routing_key,
+      opaque_data: req.opaqueData,
+      paypal_order_id: req.paypal_order_id,
+      gift_card_id: purchase.giftCardId || undefined,
+    });
+    purchase.result = res;
+    return { success: Boolean(res.success), message: res.message };
+  }, []);
 
   const handleBuy = async () => {
     if (!canBuy) return;
+    const form = cardFormRef.current;
+    // validate() answers null when the card can be charged.
+    const invalid = form ? form.validate() : 'Payment system is still loading. Please wait a moment and try again.';
+    if (invalid) {
+      setBuyError(invalid);
+      return;
+    }
     setBuying(true);
     setBuyError(null);
     try {
-      const opaque = await tokenizeCard(
-        { cardNumber: cardDigits, month: expMonth, year: expYear, cardCode: cvc },
-        apiLoginId,
-        clientKey,
-      );
-      const res = await customerGiftCardService.purchaseGiftCard({
+      const base: GiftCardPurchaseRequest = {
         location_id: Number(buyLocationId),
         amount: effectiveAmount,
         payment_method: 'authorize.net',
         purchaser_name: purchaserName.trim(),
         purchaser_email: purchaserEmail.trim(),
-        opaque_data: { dataDescriptor: opaque.dataDescriptor, dataValue: opaque.dataValue },
         checkout_key: checkoutKeyRef.current,
-      });
+      };
+      let giftCardId = 0;
+      if (form!.processor === 'paypal') {
+        // PayPal step 1: the card is created (inactive) so PayPal can take the payment for it.
+        const pending = await customerGiftCardService.purchaseGiftCard({ ...base, processor: 'paypal' });
+        if (!pending.success || !pending.data?.gift_card_id) {
+          setBuyError(pending.message || 'That purchase did not go through.');
+          return;
+        }
+        giftCardId = pending.data.gift_card_id;
+      }
+      purchaseRef.current = { base, giftCardId, result: null };
+      const [first, ...rest] = purchaserName.trim().split(/\s+/);
+      const charged = await form!.charge(
+        { location_id: base.location_id, amount: base.amount, payable_type: 'gift_card', payable_id: giftCardId || undefined, description: 'Zap Zone gift card' },
+        { first_name: first, last_name: rest.join(' '), email: base.purchaser_email },
+      );
+      const res = purchaseRef.current?.result ?? { success: charged.success, message: charged.message };
       if (!res.success || !res.data) {
         setBuyError(res.message || 'That purchase did not go through.');
         return;
       }
       checkoutKeyRef.current = newCheckoutKey();
+      setCardFormKey((k) => k + 1);
       if (res.data.code) {
         setIssued({ code: res.data.code, initial_value: res.data.initial_value, location: res.data.location });
       }
-      setCardNumber(''); setExpiry(''); setCvc(''); setCustomAmount('');
+      setCustomAmount('');
       showToast(res.duplicate ? (res.data.code ? 'This card was already purchased.' : res.message) : 'Gift card purchased!', 'success');
       fetchOwnedCards();
     } catch (e: unknown) {
@@ -430,52 +465,26 @@ const CustomerGiftCards = () => {
                     </div>
                   ) : (
                     <>
-                      <div className="mt-4">
-                        <label className="block text-gray-700 text-sm font-medium mb-1.5">Card number</label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          autoComplete="cc-number"
-                          value={cardNumber}
-                          onChange={e => setCardNumber(e.target.value.replace(/[^0-9 ]/g, ''))}
-                          placeholder="1234 5678 9012 3456"
-                          maxLength={19}
-                          className="w-full px-3.5 py-2.5 border border-gray-200 rounded-lg bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
+                      <div className="mt-4 space-y-3">
+                        <CardPaymentForm
+                          key={`${cardFormKey}-${buyLocationId}`}
+                          ref={cardFormRef}
+                          locationId={buyLocationId === '' ? null : Number(buyLocationId)}
+                          authorizeApiLoginId={apiLoginId}
+                          authorizeClientKey={clientKey}
+                          disabled={buying}
+                          onCompleteChange={setCardComplete}
+                          onProcessorPay={() => handleBuy()}
+                          onProcessorPayChange={setProcessorPays}
+                          payBlocked={!detailsValid}
+                          submitCharge={submitGiftCardCharge}
                         />
-                      </div>
-                      <div className="grid grid-cols-2 gap-3 mt-3">
-                        <div>
-                          <label className="block text-gray-700 text-sm font-medium mb-1.5">Expiry</label>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            autoComplete="cc-exp"
-                            value={expiry}
-                            onChange={e => setExpiry(e.target.value.replace(/[^0-9/]/g, ''))}
-                            placeholder="MM/YY"
-                            maxLength={5}
-                            className="w-full px-3.5 py-2.5 border border-gray-200 rounded-lg bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-gray-700 text-sm font-medium mb-1.5">CVC</label>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            autoComplete="cc-csc"
-                            value={cvc}
-                            onChange={e => setCvc(e.target.value.replace(/\D/g, ''))}
-                            placeholder="123"
-                            maxLength={4}
-                            className="w-full px-3.5 py-2.5 border border-gray-200 rounded-lg bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
-                          />
-                        </div>
                       </div>
 
                       <div className="flex items-start gap-2 mt-3">
                         <Lock size={12} className="text-gray-400 flex-shrink-0 mt-1" />
                         <p className="text-[11px] leading-relaxed text-gray-400">
-                          Your card details go straight to Authorize.Net and never touch a Zap Zone server.
+                          Your card details go straight to our secure card processor and never touch a Zap Zone server.
                         </p>
                       </div>
 
@@ -493,6 +502,7 @@ const CustomerGiftCards = () => {
                             {amountValid ? `$${effectiveAmount.toFixed(2)}` : '--'}
                           </span>
                         </div>
+                        {!processorPays && (
                         <button
                           onClick={handleBuy}
                           disabled={!canBuy}
@@ -500,6 +510,7 @@ const CustomerGiftCards = () => {
                         >
                           {buying ? 'Processing...' : !gatewayReady ? 'Loading payment...' : amountValid ? `Buy gift card - $${effectiveAmount.toFixed(2)}` : 'Choose an amount'}
                         </button>
+                        )}
                       </div>
                     </>
                   )}

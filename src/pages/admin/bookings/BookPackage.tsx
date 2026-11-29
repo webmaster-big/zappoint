@@ -25,7 +25,8 @@ interface AttractionClosure {
   time_end: string | null;
   attraction_ids: number[];
 }
-import { loadAcceptJS, processCardPayment, validateCardNumber, isTestCardNumber, formatCardNumber, getCardType, PAYMENT_TYPE, PaymentOutcomeUnknownError } from '../../../services/PaymentService';
+import { loadAcceptJS, PAYMENT_TYPE, PaymentOutcomeUnknownError } from '../../../services/PaymentService';
+import CardPaymentForm, { type CardPaymentFormHandle } from '../../../components/payments/CardPaymentForm';
 import { getAuthorizeNetPublicKey } from '../../../services/SettingsService';
 import { newCheckoutKey } from '../../../utils/checkoutKey';
 import customerService from '../../../services/CustomerService';
@@ -230,10 +231,11 @@ const BookPackage: React.FC = () => {
   const [customPaymentAmount, setCustomPaymentAmount] = useState<number>(0);
   const [currentStep, setCurrentStep] = useState(1);
   
-  const [cardNumber, setCardNumber] = useState("");
-  const [cardMonth, setCardMonth] = useState("");
-  const [cardYear, setCardYear] = useState("");
-  const [cardCVV, setCardCVV] = useState("");
+  const cardFormRef = useRef<CardPaymentFormHandle>(null);
+  const [cardComplete, setCardComplete] = useState(false);
+  // PayPal's own card button replaces the Pay button for accounts without Card Fields.
+  const [processorPays, setProcessorPays] = useState(false);
+  const [cardFormKey, setCardFormKey] = useState(0);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState("");
   const [refusedOnline, setRefusedOnline] = useState(false);
@@ -242,6 +244,9 @@ const BookPackage: React.FC = () => {
   const [authorizeClientKey, setAuthorizeClientKey] = useState("");
   const [_authorizeEnvironment, setAuthorizeEnvironment] = useState<'sandbox' | 'production'>('sandbox');
   const [authorizeLocationId, setAuthorizeLocationId] = useState<number | null>(null);
+  // The location's Authorize.Net keys failed to load (or it has none): the card form moves the
+  // checkout to PayPal instead of the page waiting forever for keys that will not come.
+  const [authorizeUnavailable, setAuthorizeUnavailable] = useState(false);
   
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [selectedTime, setSelectedTime] = useState<string>("");
@@ -547,6 +552,7 @@ const BookPackage: React.FC = () => {
       setAuthorizeApiLoginId('');
       setAuthorizeClientKey('');
       setAuthorizeLocationId(null);
+      setAuthorizeUnavailable(false);
 
       if (!locationId) {
         return;
@@ -567,10 +573,13 @@ const BookPackage: React.FC = () => {
           setAuthorizeEnvironment(environment as 'sandbox' | 'production');
 
           await loadAcceptJS(environment as 'sandbox' | 'production');
+        } else {
+          setAuthorizeUnavailable(true);
         }
       } catch (error) {
         if (cancelled) return;
         console.error('Failed to load Authorize.Net settings:', error);
+        setAuthorizeUnavailable(true);
       }
     };
 
@@ -898,10 +907,7 @@ const BookPackage: React.FC = () => {
     setShowConfirmation(false);
     setConfirmationData(null);
     checkoutKeyRef.current = newCheckoutKey();
-    setCardNumber("");
-    setCardMonth("");
-    setCardYear("");
-    setCardCVV("");
+    setCardFormKey((k) => k + 1);
     setPaymentError("");
     setSignatureImage(null);
     setTermsAccepted(false);
@@ -948,14 +954,6 @@ const BookPackage: React.FC = () => {
     return false;
   };
   
-  const handleCardNumberChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const formatted = formatCardNumber(e.target.value);
-    if (formatted.replace(/\s/g, '').length <= 16) {
-      setCardNumber(formatted);
-      setPaymentError("");
-    }
-  };
-
   const dateMinParticipants = Math.max(1, Number(availableTimeSlots[0]?.min_participants ?? pkg?.min_participants ?? 1));
 
   const calculateBasePrice = () => {
@@ -1229,30 +1227,15 @@ const BookPackage: React.FC = () => {
       }
     }
     
-    if (!cardNumber || !cardMonth || !cardYear || !cardCVV) {
-      setPaymentError('Please fill in all card details');
-      isSubmittingRef.current = false;
-      return;
-    }
-    
-    if (!validateCardNumber(cardNumber)) {
-      setPaymentError('Invalid card number');
-      isSubmittingRef.current = false;
-      return;
-    }
-    if (isTestCardNumber(cardNumber)) {
-      setPaymentError('Test card numbers are not allowed. Please use a real card.');
-      isSubmittingRef.current = false;
-      return;
-    }
-    
-    if (!authorizeApiLoginId) {
-      setPaymentError('Payment system not initialized. Please refresh the page.');
+    // validate() answers null when the card can be charged, so only a missing form means "still loading".
+    const cardError = cardFormRef.current ? cardFormRef.current.validate() : 'Payment system is still loading. Please wait a moment and try again.';
+    if (cardError) {
+      setPaymentError(cardError);
       isSubmittingRef.current = false;
       return;
     }
 
-    if (!pkg?.location_id || authorizeLocationId !== pkg.location_id) {
+    if (!pkg?.location_id || (cardFormRef.current?.processor === 'authorizenet' && !authorizeUnavailable && authorizeLocationId !== pkg.location_id)) {
       setPaymentError('Payment system is still loading for this location. Please wait a moment and try again.');
       isSubmittingRef.current = false;
       return;
@@ -1269,13 +1252,6 @@ const BookPackage: React.FC = () => {
         ? Math.max(0, freshFeeTotal - specialPricingDiscount - promoDiscount - membershipDiscount)
         : finalTotal;
       const amountToPay = partialAmount > 0 ? partialAmount : submitFinalTotal;
-      
-      const cardData = {
-        cardNumber: cardNumber.replace(/\s/g, ''),
-        month: cardMonth,
-        year: cardYear,
-        cardCode: cardCVV,
-      };
       
       const customerData = {
         first_name: form.firstName,
@@ -1519,13 +1495,7 @@ const BookPackage: React.FC = () => {
       
       let paymentResponse;
       try {
-        paymentResponse = await processCardPayment(
-          cardData,
-          paymentData,
-          authorizeApiLoginId,
-          authorizeClientKey,
-          customerData
-        );
+        paymentResponse = await cardFormRef.current!.charge(paymentData, customerData);
       } catch (paymentErr) {
         if (!(paymentErr instanceof PaymentOutcomeUnknownError)) {
           console.error('❌ Payment processing error, force deleting booking:', bookingId);
@@ -2783,7 +2753,7 @@ const BookPackage: React.FC = () => {
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 md:mb-6 gap-3">
                   <div>
                     <h3 className="text-base md:text-lg font-semibold text-gray-900">Payment Information</h3>
-                    <p className="text-xs md:text-sm text-gray-600 mt-1">Secure payment powered by Authorize.Net</p>
+                    <p className="text-xs md:text-sm text-gray-600 mt-1">Secure card payment</p>
                   </div>
                   <div className="flex gap-1.5 md:gap-2">
                     <div className="h-6 md:h-7 px-2 bg-gradient-to-br from-blue-800 to-blue-950 rounded flex items-center justify-center" title="Visa">
@@ -2804,86 +2774,18 @@ const BookPackage: React.FC = () => {
                 
                 <div className="space-y-4 mb-6">
                   
-                  <div>
-                    <label className="block font-medium mb-2 text-gray-800 text-sm">Card Number</label>
-                    <div className="relative">
-                      <input
-                        type="text"
-                        value={cardNumber}
-                        onChange={handleCardNumberChange}
-                        placeholder="1234 5678 9012 3456"
-                        className={`w-full rounded-lg border px-4 py-3 text-sm font-mono focus:ring-2 focus:ring-blue-600 focus:border-blue-600 transition ${
-                          cardNumber && validateCardNumber(cardNumber)
-                            ? 'border-green-400 bg-green-50'
-                            : cardNumber
-                            ? 'border-red-400'
-                            : 'border-gray-300'
-                        }`}
-                        maxLength={19}
-                        disabled={isProcessingPayment}
-                      />
-                      {cardNumber && validateCardNumber(cardNumber) && (
-                        <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                          <svg className="w-5 h-5 text-green-600" fill="currentColor" viewBox="0 0 20 20">
-                            <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd"></path>
-                          </svg>
-                        </div>
-                      )}
-                    </div>
-                    {cardNumber && (
-                      <p className="text-xs mt-2 text-gray-600">{getCardType(cardNumber)}</p>
-                    )}
-                  </div>
-                  
-                  <div className="grid grid-cols-3 gap-4">
-                    <div>
-                      <label className="block font-medium mb-2 text-gray-800 text-sm">Exp Month</label>
-                      <select
-                        value={cardMonth}
-                        onChange={(e) => setCardMonth(e.target.value)}
-                        className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
-                        disabled={isProcessingPayment}
-                      >
-                        <option value="">MM</option>
-                        {Array.from({ length: 12 }, (_, i) => {
-                          const month = (i + 1).toString().padStart(2, '0');
-                          return <option key={month} value={month}>{month}</option>;
-                        })}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-medium mb-2 text-gray-800 text-sm">Exp Year</label>
-                      <select
-                        value={cardYear}
-                        onChange={(e) => setCardYear(e.target.value)}
-                        className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
-                        disabled={isProcessingPayment}
-                      >
-                        <option value="">YYYY</option>
-                        {Array.from({ length: 10 }, (_, i) => {
-                          const year = (new Date().getFullYear() + i).toString();
-                          return <option key={year} value={year}>{year}</option>;
-                        })}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-medium mb-2 text-gray-800 text-sm">CVV</label>
-                      <input
-                        type="text"
-                        value={cardCVV}
-                        onChange={(e) => {
-                          const value = e.target.value.replace(/\D/g, '');
-                          if (value.length <= 4) {
-                            setCardCVV(value);
-                          }
-                        }}
-                        placeholder="123"
-                        className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm font-mono focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
-                        maxLength={4}
-                        disabled={isProcessingPayment}
-                      />
-                    </div>
-                  </div>
+                  <CardPaymentForm
+                    key={`${cardFormKey}-${pkg?.location_id ?? ''}`}
+                    ref={cardFormRef}
+                    locationId={pkg?.location_id ?? null}
+                    authorizeApiLoginId={authorizeApiLoginId}
+                    authorizeClientKey={authorizeClientKey}
+                    disabled={isProcessingPayment}
+                    onCompleteChange={setCardComplete}
+                    onProcessorPay={() => handlePayNow()}
+                    onProcessorPayChange={setProcessorPays}
+                    payBlocked={specialChecking || specialCheckFailed || promoStale || firstMissingRequired(customFields, customFieldAnswers) !== null}
+                  />
                   
                   {paymentError && (
                     <div data-payment-error className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-800 flex items-start gap-2">
@@ -2900,7 +2802,7 @@ const BookPackage: React.FC = () => {
                     </svg>
                     <div className="text-sm text-blue-900">
                       <p className="font-semibold">Secure Payment</p>
-                      <p className="text-xs text-blue-800 mt-0.5">256-bit SSL encrypted • PCI compliant • Powered by Authorize.Net</p>
+                      <p className="text-xs text-blue-800 mt-0.5">256-bit SSL encrypted • PCI compliant</p>
                     </div>
                   </div>
                 </div>
@@ -3009,11 +2911,12 @@ const BookPackage: React.FC = () => {
                     <span className="sm:hidden">Back to Personal Info</span>
                   </StandardButton>
                   
+                  {!(processorPays) && (
                   <StandardButton
                     variant="primary"
                     size="md"
                     onClick={(e) => handlePayNow(e)}
-                    disabled={isProcessingPayment || specialChecking || specialCheckFailed || promoStale || !cardNumber || !cardMonth || !cardYear || !cardCVV || !validateCardNumber(cardNumber) || firstMissingRequired(customFields, customFieldAnswers) !== null}
+                    disabled={isProcessingPayment || specialChecking || specialCheckFailed || promoStale || !cardComplete || firstMissingRequired(customFields, customFieldAnswers) !== null}
                     className="flex items-center justify-center flex-1 sm:flex-initial"
                   >
                     {isProcessingPayment ? (
@@ -3030,6 +2933,7 @@ const BookPackage: React.FC = () => {
                       </>
                     )}
                   </StandardButton>
+                  )}
                 </div>
               </>
             )}

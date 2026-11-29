@@ -167,16 +167,26 @@ export interface GiftCardPurchaseRequest {
   purchaser_email: string;
   purchaser_phone?: string;
   customer_id?: number;
-  opaque_data: { dataDescriptor: string; dataValue: string };
+  /** Authorize.Net token; absent when the checkout was routed to PayPal. */
+  opaque_data?: { dataDescriptor: string; dataValue: string };
   checkout_key?: string;
+  /** Which processor the shared card form uses (ARCHITECTURE.md §7). */
+  processor?: 'authorizenet' | 'paypal';
+  routing_key?: string;
+  /** PayPal step 2: the approved order and the pending card created in step 1. */
+  paypal_order_id?: string;
+  gift_card_id?: number;
 }
 
 export interface GiftCardPurchaseResponse {
   success: boolean;
   message: string;
   duplicate?: boolean;
+  /** PayPal step 1: the card exists but waits for its payment. */
+  pending?: boolean;
   data?: {
     id: number;
+    gift_card_id?: number;
     code?: string;
     balance: number;
     initial_value: number;

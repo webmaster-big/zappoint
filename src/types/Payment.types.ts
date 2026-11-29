@@ -14,9 +14,18 @@ export interface PaymentOpaqueData {
   dataValue: string;
 }
 
+export type CardProcessor = 'authorizenet' | 'paypal';
+
 export interface PaymentChargeRequest {
   location_id: number;
-  opaqueData: PaymentOpaqueData;
+  /** Accept.js token; absent when the checkout was routed to PayPal Card Fields. */
+  opaqueData?: PaymentOpaqueData;
+  /** Which card driver produced this charge (ARCHITECTURE.md §7). */
+  processor?: CardProcessor;
+  /** Stable key of the processor assignment for this checkout form. */
+  routing_key?: string;
+  /** PayPal order approved by Card Fields; only with processor === 'paypal'. */
+  paypal_order_id?: string;
   amount: number;
   order_id?: string;
   customer_id?: number;
