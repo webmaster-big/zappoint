@@ -20,7 +20,7 @@ import { useThemeColor } from '../../../hooks/useThemeColor';
 import { getPayment, canRefund, canVoid, canManualRefund, deletePayment } from '../../../services/PaymentService';
 import type { Payment } from '../../../types/Payment.types';
 import type { PaymentsPagePayment } from '../../../types/Payments.types';
-import { formatCardLabel } from '../../../utils/cardLabel';
+import { cardLabelFor } from '../../../utils/cardLabel';
 import StandardButton from '../../../components/ui/StandardButton';
 import Toast from '../../../components/ui/Toast';
 import { getImageUrl } from '../../../utils/storage';
@@ -192,6 +192,8 @@ const ViewPayment: React.FC = () => {
       </div>
     );
   }
+
+  const cardLabel = cardLabelFor(payment);
 
   const statusColors: Record<string, string> = {
     pending: 'bg-yellow-100 text-yellow-800',
@@ -367,14 +369,14 @@ const ViewPayment: React.FC = () => {
                 </div>
               </div>
 
-              {formatCardLabel(payment.card_type, payment.card_last_four) && (
+              {cardLabel && (
                 <div className="flex items-start gap-3">
                   <div className={`p-2 bg-${themeColor}-100 rounded-lg`}>
                     <CreditCard className={`h-5 w-5 text-${fullColor}`} />
                   </div>
                   <div>
                     <p className="text-sm text-gray-500">Card Used</p>
-                    <p className="font-medium text-gray-900">{formatCardLabel(payment.card_type, payment.card_last_four)}</p>
+                    <p className="font-medium text-gray-900">{cardLabel}</p>
                     <p className="text-xs text-gray-500 mt-0.5">Ask the guest to confirm the last four digits.</p>
                   </div>
                 </div>

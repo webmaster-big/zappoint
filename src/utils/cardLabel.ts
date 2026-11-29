@@ -3,6 +3,7 @@ export interface CardBearingPayment {
   method?: string | null;
   card_type?: string | null;
   card_last_four?: string | null;
+  card_label?: string | null;
   paid_at?: string | null;
   created_at?: string | null;
   amount?: number | string | null;
@@ -50,6 +51,14 @@ export function formatCardLabel(type?: string | null, lastFour?: string | null):
   return `${normalizeCardBrand(type) ?? 'Card'} ending in ${four}`;
 }
 
+export function cardLabelFor(
+  payment?: Pick<CardBearingPayment, 'card_label' | 'card_type' | 'card_last_four'> | null,
+): string | null {
+  if (!payment) return null;
+  const label = String(payment.card_label ?? '').trim();
+  return label || formatCardLabel(payment.card_type, payment.card_last_four);
+}
+
 export function cardIdentity(type?: string | null, lastFour?: string | null): CardIdentity | null {
   const four = normalizeLastFour(lastFour);
   if (!four) return null;
@@ -65,9 +74,6 @@ export function formatMoney(value: unknown, fallback = '—'): string {
 export function cardFromPayments(payments?: CardBearingPayment[] | null): CardIdentity | null {
   if (!Array.isArray(payments) || payments.length === 0) return null;
 
-  const withCard = payments.filter(p => normalizeLastFour(p?.card_last_four));
-  if (withCard.length === 0) return null;
-
   const rank = (p: CardBearingPayment) => (p?.status === 'completed' ? 0 : 1);
   const when = (p: CardBearingPayment) => {
     const stamp = p?.paid_at ?? p?.created_at;
@@ -75,7 +81,22 @@ export function cardFromPayments(payments?: CardBearingPayment[] | null): CardId
     return Number.isNaN(time) ? Number(p?.id ?? 0) : time;
   };
 
-  const best = [...withCard].sort((a, b) => rank(a) - rank(b) || when(b) - when(a))[0];
+  const candidates = payments
+    .map(payment => {
+      const label = cardLabelFor(payment);
+      if (!label) return null;
+      const lastFour = normalizeLastFour(payment?.card_last_four) ?? normalizeLastFour(label) ?? '';
+      return { payment, label, lastFour };
+    })
+    .filter((candidate): candidate is { payment: CardBearingPayment; label: string; lastFour: string } => candidate !== null);
 
-  return cardIdentity(best.card_type, best.card_last_four);
+  if (candidates.length === 0) return null;
+
+  const best = [...candidates].sort((a, b) => rank(a.payment) - rank(b.payment) || when(b.payment) - when(a.payment))[0];
+
+  return {
+    brand: normalizeCardBrand(best.payment.card_type),
+    lastFour: best.lastFour,
+    label: best.label,
+  };
 }

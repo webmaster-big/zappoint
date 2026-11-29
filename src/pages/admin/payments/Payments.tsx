@@ -69,7 +69,7 @@ import type { AdminColumn, AdminFilterDef, DateRangeValue } from '../../../compo
 import { getStoredUser, getImageUrl } from '../../../utils/storage';
 import { MICHIGAN_TZ } from '../../../utils/timeFormat';
 import type { PaymentsPagePayment, PaymentsMetrics } from '../../../types/Payments.types';
-import { formatCardLabel } from '../../../utils/cardLabel';
+import { cardLabelFor } from '../../../utils/cardLabel';
 import type { Payment, PaymentFilters, RefundResponse, VoidResponse, ManualRefundResponse } from '../../../types/Payment.types';
 import type { PaymentBooking, PaymentPayableType } from '../../../types/Payment.types';
 import { CUSTOM_PACKAGE_LABEL, isCustomBooking, type CustomBookingSource } from '../../../utils/customBooking';
@@ -175,6 +175,7 @@ const transformPayment = (payment: Payment): PaymentsPagePayment => {
     terms_accepted: payment.terms_accepted ?? null,
     card_last_four: payment.card_last_four ?? null,
     card_type: payment.card_type ?? null,
+    card_label: payment.card_label ?? null,
   };
 };
 
@@ -806,7 +807,7 @@ const Payments = () => {
       exportValue: p => p.method,
       render: p => {
         const MethodIcon = methodConfig[p.method]?.icon || CreditCard;
-        const card = formatCardLabel(p.card_type, p.card_last_four);
+        const card = cardLabelFor(p);
         return (
           <div className="flex items-center gap-2">
             <MethodIcon className="w-4 h-4 text-gray-500" />
@@ -1100,7 +1101,7 @@ const Payments = () => {
         { label: 'Booking Time', value: p => p.bookingTime || '' },
         { label: 'Participants', value: p => p.participants ?? '' },
         { label: 'Guest Name', value: p => p.guestName || '' },
-        { label: 'Card', value: p => formatCardLabel(p.card_type, p.card_last_four) ?? '' },
+        { label: 'Card', value: p => cardLabelFor(p) ?? '' },
         { label: 'Terms Accepted', value: p => p.terms_accepted === true ? 'Yes' : p.terms_accepted === false ? 'No' : '' },
         { label: 'Signature On File', value: p => p.signature_image ? 'Yes' : 'No' },
       ],

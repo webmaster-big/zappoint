@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import ticketOrderService, { type TicketOrder, type OrderLine } from '../../../services/TicketOrderService';
 import { getPayments, createPayment, paymentErrorMessage } from '../../../services/PaymentService';
-import { cardFromPayments, formatCardLabel, formatMoney } from '../../../utils/cardLabel';
+import { cardFromPayments, cardLabelFor, formatMoney } from '../../../utils/cardLabel';
 import { PAYMENT_TYPE, type Payment } from '../../../types/Payment.types';
 import LoadingSpinner from '../../../components/ui/LoadingSpinner';
 import Toast from '../../../components/ui/Toast';
@@ -469,8 +469,8 @@ const TicketOrderDetails = () => {
                     <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${p.status === 'completed' ? 'bg-green-100 text-green-800' : p.status === 'refunded' || p.status === 'voided' ? 'bg-purple-100 text-purple-800' : 'bg-yellow-100 text-yellow-800'}`}>
                       {p.status}
                     </span>
-                    {formatCardLabel(p.card_type, p.card_last_four) && (
-                      <span className="text-xs text-gray-600">{formatCardLabel(p.card_type, p.card_last_four)}</span>
+                    {cardLabelFor(p) && (
+                      <span className="text-xs text-gray-600">{cardLabelFor(p)}</span>
                     )}
                     {p.transaction_id && <span className="text-xs text-gray-500 font-mono truncate">{p.transaction_id}</span>}
                     <span className="text-xs text-gray-500 ml-auto">{new Date(p.created_at).toLocaleString()}</span>

@@ -35,7 +35,7 @@ import { AppliedDiscountsDisplay } from '../../../components/AppliedDiscountsDis
 import CustomFieldAnswers from '../../../components/admin/CustomFieldAnswers';
 import { normalizeCategory } from '../../../utils/venueCategories';
 import { resolvePaymentState } from '../../../types/Bookings.types';
-import { cardFromPayments, formatCardLabel, formatMoney } from '../../../utils/cardLabel';
+import { cardFromPayments, cardLabelFor, formatMoney } from '../../../utils/cardLabel';
 import CustomPackageBadge from '../../../components/admin/CustomPackageBadge';
 import {
   CUSTOM_PACKAGE_LABEL,
@@ -734,10 +734,10 @@ const ViewBooking: React.FC = () => {
                             {' • '}
                             {payment.created_at ? formatLocalDateTime(payment.created_at, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'}
                           </p>
-                          {formatCardLabel(payment.card_type, payment.card_last_four) && (
+                          {cardLabelFor(payment) && (
                             <p className="text-xs text-gray-600 mt-1 flex items-center gap-1">
                               <CreditCard className="h-3 w-3 text-gray-400" />
-                              {formatCardLabel(payment.card_type, payment.card_last_four)}
+                              {cardLabelFor(payment)}
                             </p>
                           )}
                           {payment.notes && (
