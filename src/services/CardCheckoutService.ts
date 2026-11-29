@@ -44,7 +44,7 @@ export const assignProcessor = async (locationId: number, routingKey: string): P
 export const fallbackProcessor = async (
   routingKey: string,
   from: CardProcessor,
-  cause: 'card_form_unavailable' | 'order_create_failed' = 'card_form_unavailable',
+  cause: 'card_form_unavailable' | 'order_create_failed' | 'paypal_not_completed' = 'card_form_unavailable',
 ): Promise<ProcessorAssignment> => {
   const { data } = await api.post<ProcessorAssignment>('/payments/processor-assignment/fallback', { routing_key: routingKey, from, cause });
   return data;

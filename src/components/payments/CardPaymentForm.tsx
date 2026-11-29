@@ -221,7 +221,7 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
    * the server already moved it to; otherwise the server is asked. True when it moved.
    */
   const switchFrom = useCallback(
-    async (from: CardProcessor, cause: 'card_form_unavailable' | 'order_create_failed', known?: ProcessorAssignment | null): Promise<boolean> => {
+    async (from: CardProcessor, cause: 'card_form_unavailable' | 'order_create_failed' | 'paypal_not_completed', known?: ProcessorAssignment | null): Promise<boolean> => {
       const next = known ?? (await fallbackProcessor(routingKey, from, cause).catch(() => null));
       if (!next || next.processor === from) return false;
       moveTo(next);
@@ -462,7 +462,12 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
             }),
           ]);
         } catch (err) {
-          if (!(err instanceof PayPalFormError)) throw new Error(CANCELLED_MESSAGE);
+          // The customer closed PayPal's form, gave up in it (e.g. the card was refused there) or ran
+          // out of time: nothing was approved, so the checkout moves to Authorize.Net once.
+          if (!(err instanceof PayPalFormError)) {
+            if (await switchFrom('paypal', 'paypal_not_completed')) throw new CardProcessorSwitchedError();
+            throw new Error(CANCELLED_MESSAGE);
+          }
           if (await switchFrom('paypal', 'card_form_unavailable')) throw new CardProcessorSwitchedError();
           throw new Error('Your payment could not be processed. No charges were made to your card. Please try again.');
         } finally {
@@ -513,6 +518,10 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
           // processor failure and keeps the processor.
           const known = orderError ? fallbackFromError(orderError) : null;
           if (orderError && (known || !orderError.response) && (await switchFrom('paypal', 'order_create_failed', known))) {
+            throw new CardProcessorSwitchedError();
+          }
+          // The order existed but the card was not approved in the hosted fields: move to Authorize.Net once.
+          if (!orderError && (await switchFrom('paypal', 'paypal_not_completed'))) {
             throw new CardProcessorSwitchedError();
           }
           throw new Error(
