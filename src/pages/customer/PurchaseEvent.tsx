@@ -33,6 +33,7 @@ import { findLocationById } from '../../services/StorefrontLocationService';
 import useAbandonedCheckout from '../../hooks/useAbandonedCheckout';
 import { loadAcceptJS, PAYMENT_TYPE, PaymentOutcomeUnknownError } from '../../services/PaymentService';
 import CardPaymentForm, { type CardPaymentFormHandle } from '../../components/payments/CardPaymentForm';
+import type { CardProcessor } from '../../types/Payment.types';
 import { getAuthorizeNetPublicKey } from '../../services/SettingsService';
 import { extractIdFromSlug } from '../../utils/slug';
 import { useCartSafe } from '../../contexts/CartContext';
@@ -195,6 +196,8 @@ const PurchaseEvent = () => {
   const [cardComplete, setCardComplete] = useState(false);
   // PayPal's own card button replaces the Pay button for accounts without Card Fields.
   const [processorPays, setProcessorPays] = useState(false);
+  // The processor the card form shows; its name only appears in the copy for Authorize.Net checkouts.
+  const [cardProcessor, setCardProcessor] = useState<CardProcessor | null>(null);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState('');
   const [authorizeApiLoginId, setAuthorizeApiLoginId] = useState('');
@@ -1918,7 +1921,7 @@ const PurchaseEvent = () => {
                       {orderMode && !authorizeApiLoginId ? (
                         <p className="text-xs md:text-sm font-semibold text-amber-700 mt-0.5">Online payment is temporarily unavailable — please refresh or try again shortly.</p>
                       ) : (
-                        <p className="text-xs md:text-sm text-gray-600 mt-0.5">Secure card payment</p>
+                        <p className="text-xs md:text-sm text-gray-600 mt-0.5">{cardProcessor === 'authorizenet' ? 'Secure payment powered by Authorize.Net' : 'Secure card payment'}</p>
                       )}
                     </div>
                     <div className="flex gap-1.5 md:gap-2">
@@ -1945,6 +1948,7 @@ const PurchaseEvent = () => {
                       onCompleteChange={setCardComplete}
                       onProcessorPay={() => handlePurchase()}
                       onProcessorPayChange={setProcessorPays}
+                      onProcessorChange={setCardProcessor}
                       payBlocked={purchaseComplete || (!orderMode && (specialChecking || specialCheckFailed)) || firstMissingRequired(customFields, customFieldAnswers) !== null}
                     />
 
@@ -1963,7 +1967,7 @@ const PurchaseEvent = () => {
                       </svg>
                       <div className="text-xs md:text-sm text-blue-900">
                         <p className="font-semibold">Secure Payment</p>
-                        <p className="text-[10px] md:text-xs text-blue-800 mt-0.5">256-bit SSL encrypted • PCI compliant</p>
+                        <p className="text-[10px] md:text-xs text-blue-800 mt-0.5">256-bit SSL encrypted • PCI compliant{cardProcessor === 'authorizenet' ? ' • Powered by Authorize.Net' : ''}</p>
                       </div>
                     </div>
                   </div>

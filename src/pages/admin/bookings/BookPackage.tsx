@@ -27,6 +27,7 @@ interface AttractionClosure {
 }
 import { loadAcceptJS, PAYMENT_TYPE, PaymentOutcomeUnknownError } from '../../../services/PaymentService';
 import CardPaymentForm, { type CardPaymentFormHandle } from '../../../components/payments/CardPaymentForm';
+import type { CardProcessor } from '../../../types/Payment.types';
 import { getAuthorizeNetPublicKey } from '../../../services/SettingsService';
 import { newCheckoutKey } from '../../../utils/checkoutKey';
 import customerService from '../../../services/CustomerService';
@@ -235,6 +236,8 @@ const BookPackage: React.FC = () => {
   const [cardComplete, setCardComplete] = useState(false);
   // PayPal's own card button replaces the Pay button for accounts without Card Fields.
   const [processorPays, setProcessorPays] = useState(false);
+  // The processor the card form shows; its name only appears in the copy for Authorize.Net checkouts.
+  const [cardProcessor, setCardProcessor] = useState<CardProcessor | null>(null);
   const [cardFormKey, setCardFormKey] = useState(0);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState("");
@@ -2753,7 +2756,7 @@ const BookPackage: React.FC = () => {
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 md:mb-6 gap-3">
                   <div>
                     <h3 className="text-base md:text-lg font-semibold text-gray-900">Payment Information</h3>
-                    <p className="text-xs md:text-sm text-gray-600 mt-1">Secure card payment</p>
+                    <p className="text-xs md:text-sm text-gray-600 mt-1">{cardProcessor === 'authorizenet' ? 'Secure payment powered by Authorize.Net' : 'Secure card payment'}</p>
                   </div>
                   <div className="flex gap-1.5 md:gap-2">
                     <div className="h-6 md:h-7 px-2 bg-gradient-to-br from-blue-800 to-blue-950 rounded flex items-center justify-center" title="Visa">
@@ -2784,6 +2787,7 @@ const BookPackage: React.FC = () => {
                     onCompleteChange={setCardComplete}
                     onProcessorPay={() => handlePayNow()}
                     onProcessorPayChange={setProcessorPays}
+                      onProcessorChange={setCardProcessor}
                     payBlocked={specialChecking || specialCheckFailed || promoStale || firstMissingRequired(customFields, customFieldAnswers) !== null}
                   />
                   
@@ -2802,7 +2806,7 @@ const BookPackage: React.FC = () => {
                     </svg>
                     <div className="text-sm text-blue-900">
                       <p className="font-semibold">Secure Payment</p>
-                      <p className="text-xs text-blue-800 mt-0.5">256-bit SSL encrypted • PCI compliant</p>
+                      <p className="text-xs text-blue-800 mt-0.5">256-bit SSL encrypted • PCI compliant{cardProcessor === 'authorizenet' ? ' • Powered by Authorize.Net' : ''}</p>
                     </div>
                   </div>
                 </div>

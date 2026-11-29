@@ -71,6 +71,8 @@ interface Props {
    * whose response carries `fallback` still switches processors.
    */
   submitCharge?: (request: PaymentChargeRequest) => Promise<PaymentChargeResponse>;
+  /** Which processor the form is showing (null while loading), e.g. for processor-specific copy. */
+  onProcessorChange?: (processor: CardProcessor | null) => void;
 }
 
 // How long PayPal's card form may stay open before the checkout gives up (nothing is charged).
@@ -139,7 +141,7 @@ const CheckIcon = () => (
 );
 
 const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPaymentForm(
-  { locationId, authorizeApiLoginId, authorizeClientKey, disabled = false, onCompleteChange, onProcessorPay, onProcessorPayChange, payBlocked = false, submitCharge },
+  { locationId, authorizeApiLoginId, authorizeClientKey, disabled = false, onCompleteChange, onProcessorPay, onProcessorPayChange, payBlocked = false, submitCharge, onProcessorChange },
   ref,
 ) {
   // Stable for the life of this form, so retries keep the same processor (sticky routing).
@@ -149,7 +151,10 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
 
   // Authorize.Net inputs
   const [cardNumber, setCardNumber] = useState('');
-  const [expiry, setExpiry] = useState('');
+  // Month and year menus (the layout the checkout pages always had); `expiry` is MM/YY for parsing.
+  const [expMonth, setExpMonth] = useState('');
+  const [expYear, setExpYear] = useState('');
+  const expiry = expMonth && expYear ? `${expMonth}/${expYear.slice(2)}` : '';
   const [cvv, setCvv] = useState('');
 
   // PayPal Card Fields
@@ -197,7 +202,8 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
   // Swaps the card driver. Typed card data never carries over: the other driver cannot read it.
   const moveTo = useCallback((next: ProcessorAssignment) => {
     setCardNumber('');
-    setExpiry('');
+    setExpMonth('');
+    setExpYear('');
     setCvv('');
     setPpMounted(false);
     setPpMode(null);
@@ -372,6 +378,10 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
     onProcessorPayChange?.(processorPays);
   }, [processorPays, onProcessorPayChange]);
 
+  useEffect(() => {
+    onProcessorChange?.(processor);
+  }, [processor, onProcessorChange]);
+
   const validate = useCallback((): string | null => {
     if (!processor) return 'Payment system is still loading. Please wait a moment and try again.';
     if (processor === 'paypal') {
@@ -539,10 +549,6 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
     const digits = raw.replace(/\D/g, '').slice(0, 16);
     setCardNumber(digits.replace(/(.{4})/g, '$1 ').trim());
   };
-  const onExpiry = (raw: string) => {
-    const digits = raw.replace(/\D/g, '').slice(0, 4);
-    setExpiry(digits.length > 2 ? `${digits.slice(0, 2)}/${digits.slice(2)}` : digits);
-  };
 
   const anetNumberState: SlotState = {
     focused: false,
@@ -610,30 +616,54 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
         {cardTypeText && <p className="text-xs mt-2 text-gray-600">{cardTypeText}</p>}
       </div>
 
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <label className={LABEL}>Expiration (MM/YY)</label>
-          {showPayPal ? (
-            hostedSlot(`${idBase}-expiry`, ppExpiry)
-          ) : (
-            <input
-              type="text"
-              inputMode="numeric"
-              autoComplete="cc-exp"
-              value={expiry}
-              onChange={(e) => onExpiry(e.target.value)}
-              placeholder="MM/YY"
-              className={`${FIELD_BASE} ${FIELD_IDLE} ${FIELD_PAD} font-mono focus:ring-2 focus:ring-blue-600 focus:border-blue-600`}
-              maxLength={5}
-              disabled={disabled || !processor}
-            />
-          )}
+      {showPayPal ? (
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className={LABEL}>Expiration (MM/YY)</label>
+            {hostedSlot(`${idBase}-expiry`, ppExpiry)}
+          </div>
+          <div>
+            <label className={LABEL}>CVV</label>
+            {hostedSlot(`${idBase}-cvv`, ppCvv)}
+          </div>
         </div>
-        <div>
-          <label className={LABEL}>CVV</label>
-          {showPayPal ? (
-            hostedSlot(`${idBase}-cvv`, ppCvv)
-          ) : (
+      ) : (
+        // Authorize.Net keeps the checkout's original layout: month and year menus, then CVV.
+        <div className="grid grid-cols-3 gap-2 md:gap-4">
+          <div>
+            <label className={LABEL}>Exp Month</label>
+            <select
+              autoComplete="cc-exp-month"
+              value={expMonth}
+              onChange={(e) => setExpMonth(e.target.value)}
+              className={`${FIELD_BASE} ${FIELD_IDLE} px-2 md:px-4 py-2.5 md:py-3 bg-white focus:ring-2 focus:ring-blue-600 focus:border-blue-600`}
+              disabled={disabled || !processor}
+            >
+              <option value="">MM</option>
+              {Array.from({ length: 12 }, (_, i) => {
+                const m = String(i + 1).padStart(2, '0');
+                return <option key={m} value={m}>{m}</option>;
+              })}
+            </select>
+          </div>
+          <div>
+            <label className={LABEL}>Exp Year</label>
+            <select
+              autoComplete="cc-exp-year"
+              value={expYear}
+              onChange={(e) => setExpYear(e.target.value)}
+              className={`${FIELD_BASE} ${FIELD_IDLE} px-2 md:px-4 py-2.5 md:py-3 bg-white focus:ring-2 focus:ring-blue-600 focus:border-blue-600`}
+              disabled={disabled || !processor}
+            >
+              <option value="">YYYY</option>
+              {Array.from({ length: 10 }, (_, i) => {
+                const y = String(new Date().getFullYear() + i);
+                return <option key={y} value={y}>{y}</option>;
+              })}
+            </select>
+          </div>
+          <div>
+            <label className={LABEL}>CVV</label>
             <input
               type="text"
               inputMode="numeric"
@@ -641,13 +671,13 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
               value={cvv}
               onChange={(e) => setCvv(e.target.value.replace(/\D/g, '').slice(0, 4))}
               placeholder="123"
-              className={`${FIELD_BASE} ${FIELD_IDLE} ${FIELD_PAD} font-mono focus:ring-2 focus:ring-blue-600 focus:border-blue-600`}
+              className={`${FIELD_BASE} ${FIELD_IDLE} px-2 md:px-4 py-2.5 md:py-3 font-mono focus:ring-2 focus:ring-blue-600 focus:border-blue-600`}
               maxLength={4}
               disabled={disabled || !processor}
             />
-          )}
+          </div>
         </div>
-      </div>
+      )}
     </>
   );
 });

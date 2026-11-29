@@ -51,6 +51,7 @@ const CustomerGiftCards = () => {
   const cardFormRef = useRef<CardPaymentFormHandle>(null);
   const [cardComplete, setCardComplete] = useState(false);
   const [processorPays, setProcessorPays] = useState(false);
+  const [cardProcessor, setCardProcessor] = useState<'authorizenet' | 'paypal' | null>(null);
   const [cardFormKey, setCardFormKey] = useState(0);
   // The purchase being charged; submitGiftCardCharge sends it with the card form's request.
   const purchaseRef = useRef<{ base: GiftCardPurchaseRequest; giftCardId: number; result: GiftCardPurchaseResponse | null } | null>(null);
@@ -476,6 +477,7 @@ const CustomerGiftCards = () => {
                           onCompleteChange={setCardComplete}
                           onProcessorPay={() => handleBuy()}
                           onProcessorPayChange={setProcessorPays}
+                          onProcessorChange={setCardProcessor}
                           payBlocked={!detailsValid}
                           submitCharge={submitGiftCardCharge}
                         />
@@ -484,7 +486,7 @@ const CustomerGiftCards = () => {
                       <div className="flex items-start gap-2 mt-3">
                         <Lock size={12} className="text-gray-400 flex-shrink-0 mt-1" />
                         <p className="text-[11px] leading-relaxed text-gray-400">
-                          Your card details go straight to our secure card processor and never touch a Zap Zone server.
+                          Your card details go straight to {cardProcessor === 'authorizenet' ? 'Authorize.Net' : 'our secure card processor'} and never touch a Zap Zone server.
                         </p>
                       </div>
 
