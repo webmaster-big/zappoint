@@ -2224,7 +2224,9 @@ const PurchaseAttraction = () => {
                       onProcessorPay={() => handlePurchase()}
                       onProcessorPayChange={setProcessorPays}
                       onProcessorChange={setCardProcessor}
-                      payBlocked={purchaseComplete || (!orderMode && (specialChecking || specialCheckFailed)) || firstMissingRequired(customFields, customFieldAnswers) !== null}
+                      payBlocked={purchaseComplete || (!orderMode && (specialChecking || specialCheckFailed)) || firstMissingRequired(customFields, customFieldAnswers) !== null || !signatureImage || !termsAccepted}
+                      payBlockedHint={!signatureImage || !termsAccepted ? 'Sign and accept the Terms & Conditions below to enable payment.' : null}
+                      payBlockedTargetId="signature-agreement"
                     />
                     
                     {paymentError && (
@@ -2247,7 +2249,7 @@ const PurchaseAttraction = () => {
                     </div>
                   </div>
                   
-                  <div className="space-y-4 mt-6 pt-6">
+                  <div id="signature-agreement" className="space-y-4 mt-6 pt-6">
                     <h3 className="text-lg font-semibold">Signature & Agreement</h3>
 
                     <SignatureCapture

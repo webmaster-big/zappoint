@@ -66,6 +66,12 @@ interface Props {
   /** The page's reasons to keep paying blocked (same as its Pay button, minus card completeness / in-progress). */
   payBlocked?: boolean;
   /**
+   * Shown under the processor's own button while it is blocked for something the customer can fix
+   * further down the page (e.g. the signature), with a link that scrolls to `payBlockedTargetId`.
+   */
+  payBlockedHint?: string | null;
+  payBlockedTargetId?: string;
+  /**
    * Sends the final charge somewhere other than /payments/charge (e.g. the gift card purchase).
    * Gets the same request (opaqueData for Authorize.Net, paypal_order_id for PayPal); a failure
    * whose response carries `fallback` still switches processors.
@@ -141,7 +147,7 @@ const CheckIcon = () => (
 );
 
 const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPaymentForm(
-  { locationId, authorizeApiLoginId, authorizeClientKey, disabled = false, onCompleteChange, onProcessorPay, onProcessorPayChange, payBlocked = false, submitCharge, onProcessorChange },
+  { locationId, authorizeApiLoginId, authorizeClientKey, disabled = false, onCompleteChange, onProcessorPay, onProcessorPayChange, payBlocked = false, payBlockedHint = null, payBlockedTargetId, submitCharge, onProcessorChange },
   ref,
 ) {
   // Stable for the life of this form, so retries keep the same processor (sticky routing).
@@ -586,7 +592,25 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
         <label className={LABEL}>Card Details</label>
         {!ppMounted && <p className="text-sm text-gray-500 mb-2">Loading secure card form...</p>}
         <div ref={guestHostRef} className={payBlocked ? 'opacity-50 pointer-events-none' : ''} />
-        {ppMounted && <p className="text-xs mt-2 text-gray-600">Click the button above to enter your card in PayPal's secure form. No PayPal account needed.</p>}
+        {ppMounted && payBlocked && payBlockedHint ? (
+          <p className="text-sm mt-2 text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            {payBlockedHint}
+            {payBlockedTargetId && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="underline font-medium"
+                  onClick={() => document.getElementById(payBlockedTargetId)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                >
+                  Go to signature
+                </button>
+              </>
+            )}
+          </p>
+        ) : (
+          ppMounted && <p className="text-xs mt-2 text-gray-600">Click the button above to enter your card in PayPal's secure form. No PayPal account needed.</p>
+        )}
       </div>
     );
   }
