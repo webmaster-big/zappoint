@@ -111,10 +111,13 @@ const LABEL = 'block font-medium mb-2 text-gray-800 text-sm';
 // Tailwind's text-sm / font-mono / gray-900, passed into the PayPal iframes so typed text matches.
 const SYSTEM_MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
 // Same text style inside the Stripe iframes (the container supplies the padding).
-const STRIPE_STYLE: Record<string, Record<string, string>> = {
-  base: { fontSize: '14px', lineHeight: '20px', fontFamily: SYSTEM_MONO, color: '#111827', '::placeholder': '#9ca3af' } as unknown as Record<string, string>,
+// Pseudo-classes such as ::placeholder must be objects: a plain string leaves the field blank.
+const STRIPE_STYLE = {
+  base: { fontSize: '14px', lineHeight: '20px', fontFamily: SYSTEM_MONO, color: '#111827', '::placeholder': { color: '#9ca3af' } },
   invalid: { color: '#111827' },
 };
+// Stripe's fields must report ready within this time, otherwise the checkout moves to Authorize.Net.
+const STRIPE_READY_TIMEOUT_MS = 10_000;
 const PAYPAL_STYLE: Record<string, Record<string, string>> = {
   input: {
     'font-size': '14px',
@@ -377,6 +380,11 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
         ['cardCvc', `#${idBase}-cvv`, setStCvc, '123'],
       ];
       let number: StripeCardElement | null = null;
+      let ready = 0;
+      let allReady: () => void = () => undefined;
+      const readyAll = new Promise<void>((resolve) => {
+        allReady = resolve;
+      });
       for (const [type, selector, set, placeholder] of fields) {
         const el = elements.create(type, { style: STRIPE_STYLE, placeholder, ...(type === 'cardNumber' ? { showIcon: false } : {}) });
         const slot = slotFrom(set);
@@ -386,10 +394,23 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
         });
         el.on('focus', slot.focus);
         el.on('blur', slot.blur);
+        el.on('ready', () => {
+          ready += 1;
+          if (ready === fields.length) allReady();
+        });
         el.mount(selector);
         mounted.push(el);
         if (type === 'cardNumber') number = el;
       }
+      // A field that never becomes usable (blocked, misconfigured, Stripe down) must not leave the
+      // customer with empty boxes: nothing can have been charged, so the checkout moves over.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        readyAll,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Stripe card fields did not load')), STRIPE_READY_TIMEOUT_MS);
+        }),
+      ]).finally(() => clearTimeout(timer));
       if (cancelled) return;
       stripeRef.current = { stripe, number: number!, elements: mounted };
       setStMounted(true);
