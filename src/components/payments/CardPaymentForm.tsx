@@ -11,7 +11,7 @@ import {
 } from '../../services/CardCheckoutService';
 import { chargePayment, getCardType, isTestCardNumber, tokenizeCard, validateCardNumber } from '../../services/PaymentService';
 import type { CardProcessor, PaymentChargeRequest, PaymentChargeResponse, PaymentPayableType } from '../../types/Payment.types';
-import { newCheckoutKey } from '../../utils/checkoutKey';
+import { clearStickyCheckoutKey, newCheckoutKey, stickyCheckoutKey } from '../../utils/checkoutKey';
 import {
   cardTypeLabel,
   loadPayPalCardFields,
@@ -163,9 +163,12 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
   { locationId, authorizeApiLoginId, authorizeClientKey, disabled = false, onCompleteChange, onProcessorPay, onProcessorPayChange, payBlocked = false, payBlockedHint = null, payBlockedTargetId, submitCharge, onProcessorChange, payableType },
   ref,
 ) {
-  // Stable for the life of this form, so retries keep the same processor (sticky routing).
-  // Parents remount the form (via `key`) for a new checkout or another location.
-  const [routingKey] = useState(newCheckoutKey);
+  // The server assigns the processor per key. The key is kept in the browser per location (and per
+  // kind of purchase) for a while, so a reload or a new tab keeps the customer on the processor they
+  // were given; only a processor failure moves them. Cleared after a successful payment.
+  // Parents remount the form (via `key`) for another location.
+  const stickyScope = payableType ?? 'any';
+  const [routingKey] = useState(() => (locationId ? stickyCheckoutKey(locationId, stickyScope) : newCheckoutKey()));
   const [assignment, setAssignment] = useState<ProcessorAssignment | null>(null);
 
   // Authorize.Net inputs
@@ -502,14 +505,17 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
   const chargeOrSwitch = useCallback(
     async (from: CardProcessor, request: PaymentChargeRequest): Promise<PaymentChargeResponse> => {
       try {
-        return await (submitChargeRef.current ?? chargePayment)(request);
+        const res = await (submitChargeRef.current ?? chargePayment)(request);
+        // Paid: the next purchase from this browser takes its own turn in the rotation.
+        if (res?.success && locationId) clearStickyCheckoutKey(locationId, stickyScope);
+        return res;
       } catch (err) {
         const known = fallbackFromError(err);
         if (known && (await switchFrom(from, 'card_form_unavailable', known))) throw new CardProcessorSwitchedError();
         throw err;
       }
     },
-    [switchFrom],
+    [switchFrom, locationId, stickyScope],
   );
 
   const charge = useCallback(
