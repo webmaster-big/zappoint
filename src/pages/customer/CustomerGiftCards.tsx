@@ -47,14 +47,13 @@ const CustomerGiftCards = () => {
     [me?.first_name, me?.last_name].filter(Boolean).join(' '),
   );
   const [purchaserEmail, setPurchaserEmail] = useState(me?.email ?? '');
-  // Shared card form (ARCHITECTURE.md §14): Authorize.Net or PayPal, chosen by the server.
+  // Shared card form (ARCHITECTURE.md §14). Gift cards are paid through Authorize.Net only:
+  // payableType="gift_card" makes the server pin the checkout there.
   const cardFormRef = useRef<CardPaymentFormHandle>(null);
   const [cardComplete, setCardComplete] = useState(false);
-  const [processorPays, setProcessorPays] = useState(false);
-  const [cardProcessor, setCardProcessor] = useState<'authorizenet' | 'paypal' | null>(null);
   const [cardFormKey, setCardFormKey] = useState(0);
   // The purchase being charged; submitGiftCardCharge sends it with the card form's request.
-  const purchaseRef = useRef<{ base: GiftCardPurchaseRequest; giftCardId: number; result: GiftCardPurchaseResponse | null } | null>(null);
+  const purchaseRef = useRef<{ base: GiftCardPurchaseRequest; result: GiftCardPurchaseResponse | null } | null>(null);
   const [apiLoginId, setApiLoginId] = useState('');
   const [clientKey, setClientKey] = useState('');
   const [gatewayReady, setGatewayReady] = useState(false);
@@ -171,7 +170,7 @@ const CustomerGiftCards = () => {
       try {
         const res = await getAuthorizeNetPublicKey(Number(buyLocationId));
         if (cancelled) return;
-        // Without Authorize.Net keys the card form moves the purchase to PayPal on its own.
+        // Without Authorize.Net keys the card form cannot take the payment (gift cards are Authorize.Net only).
         if (res?.api_login_id) {
           setApiLoginId(res.api_login_id);
           setClientKey(res.client_key || res.api_login_id);
@@ -200,18 +199,16 @@ const CustomerGiftCards = () => {
     gatewayReady && buyLocationId !== '' && !noLocations && amountValid &&
     purchaserName.trim().length > 1 &&
     /.+@.+\..+/.test(purchaserEmail);
-  // With PayPal's card button the card is typed in PayPal's form after the click.
-  const canBuy = detailsValid && !buying && (cardComplete || processorPays);
+  const canBuy = detailsValid && !buying && cardComplete;
 
   const submitGiftCardCharge = useCallback(async (req: PaymentChargeRequest): Promise<PaymentChargeResponse> => {
     const purchase = purchaseRef.current!;
     const res = await customerGiftCardService.purchaseGiftCard({
       ...purchase.base,
-      processor: req.processor,
+      // Always Authorize.Net (pinned by the server); anything else is refused there.
+      processor: req.processor === 'authorizenet' ? 'authorizenet' : undefined,
       routing_key: req.routing_key,
       opaque_data: req.opaqueData,
-      paypal_order_id: req.paypal_order_id,
-      gift_card_id: purchase.giftCardId || undefined,
     });
     purchase.result = res;
     return { success: Boolean(res.success), message: res.message };
@@ -237,20 +234,10 @@ const CustomerGiftCards = () => {
         purchaser_email: purchaserEmail.trim(),
         checkout_key: checkoutKeyRef.current,
       };
-      let giftCardId = 0;
-      if (form!.processor === 'paypal') {
-        // PayPal step 1: the card is created (inactive) so PayPal can take the payment for it.
-        const pending = await customerGiftCardService.purchaseGiftCard({ ...base, processor: 'paypal' });
-        if (!pending.success || !pending.data?.gift_card_id) {
-          setBuyError(pending.message || 'That purchase did not go through.');
-          return;
-        }
-        giftCardId = pending.data.gift_card_id;
-      }
-      purchaseRef.current = { base, giftCardId, result: null };
+      purchaseRef.current = { base, result: null };
       const [first, ...rest] = purchaserName.trim().split(/\s+/);
       const charged = await form!.charge(
-        { location_id: base.location_id, amount: base.amount, payable_type: 'gift_card', payable_id: giftCardId || undefined, description: 'Zap Zone gift card' },
+        { location_id: base.location_id, amount: base.amount, payable_type: 'gift_card', description: 'Zap Zone gift card' },
         { first_name: first, last_name: rest.join(' '), email: base.purchaser_email },
       );
       const res = purchaseRef.current?.result ?? { success: charged.success, message: charged.message };
@@ -475,18 +462,16 @@ const CustomerGiftCards = () => {
                           authorizeClientKey={clientKey}
                           disabled={buying}
                           onCompleteChange={setCardComplete}
-                          onProcessorPay={() => handleBuy()}
-                          onProcessorPayChange={setProcessorPays}
-                          onProcessorChange={setCardProcessor}
                           payBlocked={!detailsValid}
                           submitCharge={submitGiftCardCharge}
+                          payableType="gift_card"
                         />
                       </div>
 
                       <div className="flex items-start gap-2 mt-3">
                         <Lock size={12} className="text-gray-400 flex-shrink-0 mt-1" />
                         <p className="text-[11px] leading-relaxed text-gray-400">
-                          Your card details go straight to {cardProcessor === 'authorizenet' ? 'Authorize.Net' : 'our secure card processor'} and never touch a Zap Zone server.
+                          Your card details go straight to Authorize.Net and never touch a Zap Zone server.
                         </p>
                       </div>
 
@@ -504,7 +489,6 @@ const CustomerGiftCards = () => {
                             {amountValid ? `$${effectiveAmount.toFixed(2)}` : '--'}
                           </span>
                         </div>
-                        {!processorPays && (
                         <button
                           onClick={handleBuy}
                           disabled={!canBuy}
@@ -512,7 +496,6 @@ const CustomerGiftCards = () => {
                         >
                           {buying ? 'Processing...' : !gatewayReady ? 'Loading payment...' : amountValid ? `Buy gift card - $${effectiveAmount.toFixed(2)}` : 'Choose an amount'}
                         </button>
-                        )}
                       </div>
                     </>
                   )}

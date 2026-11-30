@@ -3,12 +3,14 @@ import {
   assignProcessor,
   CardProcessorSwitchedError,
   createPayPalOrder,
+  createStripeIntent,
   fallbackFromError,
   fallbackProcessor,
+  type FallbackCause,
   type ProcessorAssignment,
 } from '../../services/CardCheckoutService';
 import { chargePayment, getCardType, isTestCardNumber, tokenizeCard, validateCardNumber } from '../../services/PaymentService';
-import type { CardProcessor, PaymentChargeRequest, PaymentChargeResponse } from '../../types/Payment.types';
+import type { CardProcessor, PaymentChargeRequest, PaymentChargeResponse, PaymentPayableType } from '../../types/Payment.types';
 import { newCheckoutKey } from '../../utils/checkoutKey';
 import {
   cardTypeLabel,
@@ -18,6 +20,7 @@ import {
   type PayPalCardFieldsState,
   type PayPalGuestSession,
 } from '../../utils/paypalCardFields';
+import { loadStripe, stripeBrandLabel, type StripeCardElement, type StripeConfirmResult, type StripeElementChange, type StripeInstance } from '../../utils/stripeCardElements';
 
 /**
  * One card form for every online checkout (ARCHITECTURE.md §14).
@@ -29,6 +32,9 @@ import {
  *     when the PayPal account cannot use Card Fields (no Advanced Card Payments, e.g. a Brazilian
  *     account), PayPal guest payments (JS SDK v6): PayPal's "Debit or Credit Card" button, whose
  *     card form opens inline right under it. No PayPal account is needed.
+ *   - Stripe Elements: Stripe-hosted iframes in the same field containers. The server creates a
+ *     PaymentIntent with manual capture, Stripe.js authorises the card (3-D Secure when the issuer
+ *     asks), and /payments/charge captures it.
  *
  * In button mode the page's own Pay button is hidden (onProcessorPayChange) and PayPal's button
  * takes its place: clicking it runs the page's normal pay handler (onProcessorPay), which creates
@@ -79,6 +85,8 @@ interface Props {
   submitCharge?: (request: PaymentChargeRequest) => Promise<PaymentChargeResponse>;
   /** Which processor the form is showing (null while loading), e.g. for processor-specific copy. */
   onProcessorChange?: (processor: CardProcessor | null) => void;
+  /** What this checkout pays for, when known up front (gift cards are never routed to Stripe). */
+  payableType?: PaymentPayableType;
 }
 
 // How long PayPal's card form may stay open before the checkout gives up (nothing is charged).
@@ -102,6 +110,11 @@ const LABEL = 'block font-medium mb-2 text-gray-800 text-sm';
 
 // Tailwind's text-sm / font-mono / gray-900, passed into the PayPal iframes so typed text matches.
 const SYSTEM_MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
+// Same text style inside the Stripe iframes (the container supplies the padding).
+const STRIPE_STYLE: Record<string, Record<string, string>> = {
+  base: { fontSize: '14px', lineHeight: '20px', fontFamily: SYSTEM_MONO, color: '#111827', '::placeholder': '#9ca3af' } as unknown as Record<string, string>,
+  invalid: { color: '#111827' },
+};
 const PAYPAL_STYLE: Record<string, Record<string, string>> = {
   input: {
     'font-size': '14px',
@@ -147,7 +160,7 @@ const CheckIcon = () => (
 );
 
 const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPaymentForm(
-  { locationId, authorizeApiLoginId, authorizeClientKey, disabled = false, onCompleteChange, onProcessorPay, onProcessorPayChange, payBlocked = false, payBlockedHint = null, payBlockedTargetId, submitCharge, onProcessorChange },
+  { locationId, authorizeApiLoginId, authorizeClientKey, disabled = false, onCompleteChange, onProcessorPay, onProcessorPayChange, payBlocked = false, payBlockedHint = null, payBlockedTargetId, submitCharge, onProcessorChange, payableType },
   ref,
 ) {
   // Stable for the life of this form, so retries keep the same processor (sticky routing).
@@ -177,6 +190,14 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
   // 'fields' = Card Fields; 'button' = PayPal guest payments (no ACDC on the account).
   const [ppMode, setPpMode] = useState<'fields' | 'button' | null>(null);
   const guestSessionRef = useRef<PayPalGuestSession | null>(null);
+
+  // Stripe Elements
+  const stripeRef = useRef<{ stripe: StripeInstance; number: StripeCardElement; elements: StripeCardElement[] } | null>(null);
+  const [stNumber, setStNumber] = useState<SlotState>(EMPTY_SLOT);
+  const [stExpiry, setStExpiry] = useState<SlotState>(EMPTY_SLOT);
+  const [stCvc, setStCvc] = useState<SlotState>(EMPTY_SLOT);
+  const [stBrand, setStBrand] = useState<string | undefined>(undefined);
+  const [stMounted, setStMounted] = useState(false);
   const guestHostRef = useRef<HTMLDivElement | null>(null);
   const guestButtonRef = useRef<HTMLElement | null>(null);
   // The order PayPal's button is waiting for, and whether the page's handler reached `charge`.
@@ -196,14 +217,15 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
     setAssignment(null);
     setPpMounted(false);
     setPpMode(null);
+    setStMounted(false);
     if (!locationId) return;
-    assignProcessor(locationId, routingKey)
+    assignProcessor(locationId, routingKey, payableType)
       .then((a) => !cancelled && setAssignment(a))
       .catch(() => !cancelled && setAssignment({ processor: 'authorizenet' }));
     return () => {
       cancelled = true;
     };
-  }, [locationId, routingKey]);
+  }, [locationId, routingKey, payableType]);
 
   // Swaps the card driver. Typed card data never carries over: the other driver cannot read it.
   const moveTo = useCallback((next: ProcessorAssignment) => {
@@ -213,6 +235,7 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
     setCvv('');
     setPpMounted(false);
     setPpMode(null);
+    setStMounted(false);
     setAssignment(next);
   }, []);
 
@@ -221,7 +244,7 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
    * the server already moved it to; otherwise the server is asked. True when it moved.
    */
   const switchFrom = useCallback(
-    async (from: CardProcessor, cause: 'card_form_unavailable' | 'order_create_failed' | 'paypal_not_completed', known?: ProcessorAssignment | null): Promise<boolean> => {
+    async (from: CardProcessor, cause: FallbackCause, known?: ProcessorAssignment | null): Promise<boolean> => {
       const next = known ?? (await fallbackProcessor(routingKey, from, cause).catch(() => null));
       if (!next || next.processor === from) return false;
       moveTo(next);
@@ -317,6 +340,72 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
     };
   }, [processor, assignment?.paypal?.client_id, assignment?.paypal?.environment, routingKey, idBase]);
 
+  // 2c. Stripe: mount the three Elements into the field containers. If Stripe.js will not load,
+  //     the checkout falls back to Authorize.Net (nothing can have been charged).
+  useEffect(() => {
+    const publishableKey = assignment?.stripe?.publishable_key;
+    if (processor !== 'stripe' || !publishableKey) return;
+    let cancelled = false;
+    const mounted: StripeCardElement[] = [];
+
+    const slotFrom = (set: (s: SlotState) => void) => {
+      let state: SlotState = EMPTY_SLOT;
+      const update = (patch: Partial<SlotState>) => {
+        state = { ...state, ...patch };
+        if (!cancelled) set(state);
+      };
+      return {
+        change: (e: StripeElementChange) => update({ empty: e.empty, valid: e.complete && !e.error, potentiallyValid: !e.error }),
+        focus: () => update({ focused: true }),
+        blur: () => update({ focused: false }),
+      };
+    };
+
+    (async () => {
+      const stripe = await loadStripe(publishableKey);
+      if (cancelled) return;
+      for (let i = 0; i < 40 && !document.getElementById(`${idBase}-number`); i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const elements = stripe.elements();
+      const fields: [Parameters<typeof elements.create>[0], string, (s: SlotState) => void, string][] = [
+        ['cardNumber', `#${idBase}-number`, setStNumber, '1234 5678 9012 3456'],
+        ['cardExpiry', `#${idBase}-expiry`, setStExpiry, 'MM/YY'],
+        ['cardCvc', `#${idBase}-cvv`, setStCvc, '123'],
+      ];
+      let number: StripeCardElement | null = null;
+      for (const [type, selector, set, placeholder] of fields) {
+        const el = elements.create(type, { style: STRIPE_STYLE, placeholder, ...(type === 'cardNumber' ? { showIcon: false } : {}) });
+        const slot = slotFrom(set);
+        el.on('change', (e) => {
+          slot.change(e);
+          if (type === 'cardNumber' && !cancelled) setStBrand(e.empty ? undefined : e.brand);
+        });
+        el.on('focus', slot.focus);
+        el.on('blur', slot.blur);
+        el.mount(selector);
+        mounted.push(el);
+        if (type === 'cardNumber') number = el;
+      }
+      if (cancelled) return;
+      stripeRef.current = { stripe, number: number!, elements: mounted };
+      setStMounted(true);
+    })().catch(async () => {
+      const fallback = await fallbackProcessor(routingKey, 'stripe').catch(() => ({ processor: 'authorizenet' as const }));
+      if (!cancelled) setAssignment(fallback);
+    });
+
+    return () => {
+      cancelled = true;
+      mounted.forEach((el) => el.destroy());
+      stripeRef.current = null;
+      setStNumber(EMPTY_SLOT);
+      setStExpiry(EMPTY_SLOT);
+      setStCvc(EMPTY_SLOT);
+      setStBrand(undefined);
+    };
+  }, [processor, assignment?.stripe?.publishable_key, routingKey, idBase]);
+
   // 2b. Guest payments: PayPal's <paypal-basic-card-button>; its card form opens inline below it.
   //     A click runs the page's pay handler, which creates the booking and calls `charge`;
   //     `charge` resolves the order PayPal is waiting for. If the handler stops before `charge`
@@ -373,7 +462,9 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
   }, [payBlocked, ppMounted]);
 
   const anetComplete = Boolean(cardNumber && validateCardNumber(cardNumber) && parseExpiry(expiry) && /^\d{3,4}$/.test(cvv));
-  const complete = processor === 'paypal' ? ppMode === 'fields' && ppMounted && ppValid : processor === 'authorizenet' ? anetComplete : false;
+  const stripeComplete = stMounted && stNumber.valid && stExpiry.valid && stCvc.valid;
+  const complete =
+    processor === 'paypal' ? ppMode === 'fields' && ppMounted && ppValid : processor === 'stripe' ? stripeComplete : processor === 'authorizenet' ? anetComplete : false;
   const processorPays = processor === 'paypal' && ppMode === 'button' && ppMounted;
 
   useEffect(() => {
@@ -396,12 +487,16 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
       if (ppMode === 'button') return null;
       return ppValid ? null : 'Please fill in all card details';
     }
+    if (processor === 'stripe') {
+      if (!stMounted) return 'Payment system is still loading. Please wait a moment and try again.';
+      return stripeComplete ? null : 'Please fill in all card details';
+    }
     if (!cardNumber || !expiry || !cvv) return 'Please fill in all card details';
     if (!validateCardNumber(cardNumber)) return 'Invalid card number';
     if (isTestCardNumber(cardNumber)) return 'Test card numbers are not allowed. Please use a real card.';
     if (!parseExpiry(expiry)) return 'Invalid expiration date';
     return null;
-  }, [processor, ppMounted, ppMode, ppValid, cardNumber, expiry, cvv]);
+  }, [processor, ppMounted, ppMode, ppValid, stMounted, stripeComplete, cardNumber, expiry, cvv]);
 
   // The server moved the checkout because this processor is unavailable (nothing was charged).
   const chargeOrSwitch = useCallback(
@@ -533,8 +628,68 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
         return chargeOrSwitch('paypal', { ...paymentData, processor: 'paypal', routing_key: routingKey, paypal_order_id: orderId, customer });
       }
 
+      if (processor === 'stripe') {
+        const st = stripeRef.current;
+        if (!st || !paymentData.payable_type || !paymentData.payable_id) {
+          throw new Error('Payment system not initialized. Please refresh the page.');
+        }
+        let intent: { clientSecret: string; paymentIntentId: string };
+        try {
+          intent = await createStripeIntent({
+            routingKey,
+            locationId: paymentData.location_id,
+            payableType: paymentData.payable_type,
+            payableId: paymentData.payable_id,
+            amount: paymentData.amount,
+            description: paymentData.description,
+          });
+        } catch (err) {
+          // The payment could not be started: the server already moved the checkout, or it was
+          // unreachable. A rejection with an answer (amount changed, checkout expired) keeps Stripe.
+          const startError = err as { response?: { data?: { message?: string } } };
+          const known = fallbackFromError(err);
+          if ((known || !startError.response) && (await switchFrom('stripe', 'order_create_failed', known))) throw new CardProcessorSwitchedError();
+          throw new Error(startError.response?.data?.message || 'We could not start the card payment. No charges were made. Please try again.');
+        }
+
+        const name = [customer?.first_name, customer?.last_name].filter(Boolean).join(' ') || undefined;
+        const result: StripeConfirmResult = await st.stripe
+          .confirmCardPayment(intent.clientSecret, {
+            payment_method: {
+              card: st.number,
+              billing_details: {
+                name,
+                email: customer?.email || undefined,
+                address: {
+                  line1: customer?.address || undefined,
+                  line2: customer?.address2 || undefined,
+                  city: customer?.city || undefined,
+                  state: customer?.state || undefined,
+                  postal_code: customer?.zip || undefined,
+                  country: customer?.zip ? 'US' : undefined,
+                },
+              },
+            },
+          })
+          .catch((e: unknown): StripeConfirmResult => ({ error: { type: 'api_connection_error', message: (e as Error)?.message } }));
+
+        if (result.error) {
+          // A typo the customer can fix stays on Stripe.
+          if (result.error.type === 'validation_error') throw new Error(result.error.message || 'Please check your card details.');
+          // Refused card, 3-D Secure not completed, or Stripe.js failed: nothing was captured, so the
+          // checkout moves to Authorize.Net once (same rule as PayPal). An authorisation that did
+          // happen is released by the server and never captured.
+          if (await switchFrom('stripe', 'stripe_not_completed')) throw new CardProcessorSwitchedError();
+          throw new Error(result.error.message || 'Your payment could not be processed. No charges were made to your card. Please check your card details and try again.');
+        }
+        if (result.paymentIntent?.status !== 'requires_capture' && result.paymentIntent?.status !== 'succeeded') {
+          throw new Error('Your payment could not be processed. No charges were made to your card. Please try again.');
+        }
+        return chargeOrSwitch('stripe', { ...paymentData, processor: 'stripe', routing_key: routingKey, stripe_payment_intent_id: intent.paymentIntentId, customer });
+      }
+
       // The page could not load this location's Authorize.Net keys: that processor is unusable here.
-      // Customers move to PayPal; staff checkouts are pinned to Authorize.Net, so the move is refused.
+      // Customers move to the alternate processor; staff checkouts are pinned to Authorize.Net, so the move is refused.
       if (!authorizeApiLoginId) {
         if (await switchFrom('authorizenet', 'card_form_unavailable')) throw new CardProcessorSwitchedError();
         throw new Error('Payment system not initialized. Please refresh the page.');
@@ -572,12 +727,20 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
     potentiallyValid: !cardNumber || validateCardNumber(cardNumber),
   };
   const showPayPal = processor === 'paypal';
-  const numberValid = showPayPal ? !ppNumber.empty && ppNumber.valid : anetNumberState.valid;
-  const cardTypeText = showPayPal ? ppCardType : cardNumber ? getCardType(cardNumber) : null;
+  const showStripe = processor === 'stripe';
+  // PayPal Card Fields and Stripe Elements both render as iframes inside the same containers.
+  const hosted = showPayPal || showStripe;
+  const numberSlot = showPayPal ? ppNumber : stNumber;
+  const numberValid = hosted ? !numberSlot.empty && numberSlot.valid : anetNumberState.valid;
+  const cardTypeText = showPayPal ? ppCardType : showStripe ? stripeBrandLabel(stBrand) : cardNumber ? getCardType(cardNumber) : null;
 
-  // Hosted-field containers: same box as the inputs; the iframe supplies the inner padding.
+  // Hosted-field containers: same box as the inputs. PayPal's iframe supplies the inner padding;
+  // Stripe's does not, so the container pads it.
   const hostedSlot = (id: string, state: SlotState) => (
-    <div id={id} className={`${slotClass(state, 'overflow-hidden h-[46px] bg-white')} ${disabled ? 'opacity-60 pointer-events-none' : ''}`} />
+    <div
+      id={id}
+      className={`${slotClass(state, `overflow-hidden h-[46px] bg-white${showStripe ? ` ${FIELD_PAD}` : ''}`)} ${disabled ? 'opacity-60 pointer-events-none' : ''}`}
+    />
   );
 
   // Until the processor and its card experience are known, a neutral placeholder: otherwise a
@@ -629,8 +792,8 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
       <div>
         <label className={LABEL}>Card Number</label>
         <div className="relative">
-          {showPayPal ? (
-            hostedSlot(`${idBase}-number`, ppNumber)
+          {hosted ? (
+            hostedSlot(`${idBase}-number`, numberSlot)
           ) : (
             <input
               type="text"
@@ -649,15 +812,15 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
         {cardTypeText && <p className="text-xs mt-2 text-gray-600">{cardTypeText}</p>}
       </div>
 
-      {showPayPal ? (
+      {hosted ? (
         <div className="grid grid-cols-2 gap-4">
           <div>
             <label className={LABEL}>Expiration (MM/YY)</label>
-            {hostedSlot(`${idBase}-expiry`, ppExpiry)}
+            {hostedSlot(`${idBase}-expiry`, showPayPal ? ppExpiry : stExpiry)}
           </div>
           <div>
             <label className={LABEL}>CVV</label>
-            {hostedSlot(`${idBase}-cvv`, ppCvv)}
+            {hostedSlot(`${idBase}-cvv`, showPayPal ? ppCvv : stCvc)}
           </div>
         </div>
       ) : (

@@ -14,7 +14,7 @@ export interface PaymentOpaqueData {
   dataValue: string;
 }
 
-export type CardProcessor = 'authorizenet' | 'paypal';
+export type CardProcessor = 'authorizenet' | 'paypal' | 'stripe';
 
 export interface PaymentChargeRequest {
   location_id: number;
@@ -26,6 +26,8 @@ export interface PaymentChargeRequest {
   routing_key?: string;
   /** PayPal order approved by Card Fields; only with processor === 'paypal'. */
   paypal_order_id?: string;
+  /** Stripe PaymentIntent authorised by Stripe.js; only with processor === 'stripe'. */
+  stripe_payment_intent_id?: string;
   amount: number;
   order_id?: string;
   customer_id?: number;

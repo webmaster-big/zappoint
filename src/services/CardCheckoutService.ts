@@ -25,13 +25,21 @@ api.interceptors.request.use((config) => {
 export interface ProcessorAssignment {
   processor: CardProcessor;
   paypal?: { client_id: string | null; environment: 'sandbox' | 'live' };
+  stripe?: { publishable_key: string };
 }
 
-/** Which card processor this checkout form uses (round-robin on the server, sticky per key). */
-export const assignProcessor = async (locationId: number, routingKey: string): Promise<ProcessorAssignment> => {
+export type FallbackCause = 'card_form_unavailable' | 'order_create_failed' | 'paypal_not_completed' | 'stripe_not_completed';
+
+/**
+ * Which card processor this checkout form uses (round-robin on the server, sticky per key).
+ * `payableType`, when the page knows it up front, lets the server apply per-product rules
+ * (gift cards are never sold through Stripe).
+ */
+export const assignProcessor = async (locationId: number, routingKey: string, payableType?: PaymentPayableType): Promise<ProcessorAssignment> => {
   const { data } = await api.post<ProcessorAssignment>('/payments/processor-assignment', {
     location_id: locationId,
     routing_key: routingKey,
+    ...(payableType ? { payable_type: payableType } : {}),
   });
   return data;
 };
@@ -44,7 +52,7 @@ export const assignProcessor = async (locationId: number, routingKey: string): P
 export const fallbackProcessor = async (
   routingKey: string,
   from: CardProcessor,
-  cause: 'card_form_unavailable' | 'order_create_failed' | 'paypal_not_completed' = 'card_form_unavailable',
+  cause: FallbackCause = 'card_form_unavailable',
 ): Promise<ProcessorAssignment> => {
   const { data } = await api.post<ProcessorAssignment>('/payments/processor-assignment/fallback', { routing_key: routingKey, from, cause });
   return data;
@@ -89,4 +97,27 @@ export const createPayPalOrder = async (params: {
     throw new Error(data.message || 'We could not start the card payment. No charges were made. Please try again.');
   }
   return data.paypal_order_id;
+};
+
+/** Creates the Stripe PaymentIntent (manual capture) for this checkout; Stripe.js confirms it. */
+export const createStripeIntent = async (params: {
+  routingKey: string;
+  locationId: number;
+  payableType: PaymentPayableType;
+  payableId: number;
+  amount: number;
+  description?: string;
+}): Promise<{ clientSecret: string; paymentIntentId: string }> => {
+  const { data } = await api.post<{ success: boolean; client_secret: string; payment_intent_id: string; message?: string }>('/payments/stripe/intents', {
+    routing_key: params.routingKey,
+    location_id: params.locationId,
+    payable_type: params.payableType,
+    payable_id: params.payableId,
+    amount: params.amount,
+    description: params.description,
+  });
+  if (!data.success || !data.client_secret || !data.payment_intent_id) {
+    throw new Error(data.message || 'We could not start the card payment. No charges were made. Please try again.');
+  }
+  return { clientSecret: data.client_secret, paymentIntentId: data.payment_intent_id };
 };
