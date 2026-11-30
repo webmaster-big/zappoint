@@ -21,6 +21,7 @@ import { getPayment, canRefund, canVoid, canManualRefund, deletePayment } from '
 import type { Payment } from '../../../types/Payment.types';
 import type { PaymentsPagePayment } from '../../../types/Payments.types';
 import { cardLabelFor } from '../../../utils/cardLabel';
+import { paymentReference } from '../../../utils/paymentReference';
 import StandardButton from '../../../components/ui/StandardButton';
 import Toast from '../../../components/ui/Toast';
 import { getImageUrl } from '../../../utils/storage';
@@ -93,6 +94,8 @@ const ViewPayment: React.FC = () => {
     method: p.method as PaymentsPagePayment['method'],
     status: p.status as PaymentsPagePayment['status'],
     transaction_id: p.transaction_id,
+    internal_reference: p.internal_reference ?? null,
+    display_reference: p.display_reference ?? null,
     payment_id: p.payment_id ?? undefined,
     notes: p.notes ?? undefined,
     paid_at: p.paid_at ?? undefined,
@@ -255,7 +258,7 @@ const ViewPayment: React.FC = () => {
             </StandardButton>
             <div>
               <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">Payment Details</h1>
-              <p className="text-gray-600 mt-1">Transaction ID: {payment.transaction_id || 'N/A'}</p>
+              <p className="text-gray-600 mt-1">Reference: {paymentReference(payment, 'N/A')}</p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
@@ -387,8 +390,8 @@ const ViewPayment: React.FC = () => {
                   <FileText className={`h-5 w-5 text-${fullColor}`} />
                 </div>
                 <div>
-                  <p className="text-sm text-gray-500">Transaction ID</p>
-                  <p className="font-medium text-gray-900 font-mono text-sm">{payment.transaction_id || 'N/A'}</p>
+                  <p className="text-sm text-gray-500">Reference</p>
+                  <p className="font-medium text-gray-900 font-mono text-sm">{paymentReference(payment, 'N/A')}</p>
                 </div>
               </div>
 
@@ -404,7 +407,7 @@ const ViewPayment: React.FC = () => {
                 </div>
               )}
 
-              {payment.payment_id && payment.payment_id !== payment.transaction_id && (
+              {!payment.internal_reference && payment.payment_id && payment.payment_id !== payment.transaction_id && (
                 <div className="flex items-start gap-3">
                   <div className={`p-2 bg-${themeColor}-100 rounded-lg`}>
                     <FileText className={`h-5 w-5 text-${fullColor}`} />
@@ -769,8 +772,8 @@ const ViewPayment: React.FC = () => {
               </div>
               {payment.transaction_id && (
                 <div className="flex justify-between">
-                  <span className="text-gray-500">Transaction</span>
-                  <span className="font-medium text-gray-900 font-mono text-xs">{payment.transaction_id}</span>
+                  <span className="text-gray-500">Reference</span>
+                  <span className="font-medium text-gray-900 font-mono text-xs">{paymentReference(payment)}</span>
                 </div>
               )}
             </div>

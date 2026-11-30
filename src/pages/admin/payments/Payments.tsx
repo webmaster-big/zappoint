@@ -70,6 +70,7 @@ import { getStoredUser, getImageUrl } from '../../../utils/storage';
 import { MICHIGAN_TZ } from '../../../utils/timeFormat';
 import type { PaymentsPagePayment, PaymentsMetrics } from '../../../types/Payments.types';
 import { cardLabelFor } from '../../../utils/cardLabel';
+import { paymentReference } from '../../../utils/paymentReference';
 import type { Payment, PaymentFilters, RefundResponse, VoidResponse, ManualRefundResponse } from '../../../types/Payment.types';
 import type { PaymentBooking, PaymentPayableType } from '../../../types/Payment.types';
 import { CUSTOM_PACKAGE_LABEL, isCustomBooking, type CustomBookingSource } from '../../../utils/customBooking';
@@ -152,6 +153,8 @@ const transformPayment = (payment: Payment): PaymentsPagePayment => {
     method: payment.method,
     status: payment.status,
     transaction_id: payment.transaction_id,
+    internal_reference: payment.internal_reference ?? null,
+    display_reference: payment.display_reference ?? null,
     payment_id: payment.payment_id,
     externalReference: payment.external_reference ?? null,
     notes: payment.notes,
@@ -511,6 +514,8 @@ const Payments = () => {
         method: refundPmt.method,
         status: refundPmt.status,
         transaction_id: refundPmt.transaction_id,
+        internal_reference: refundPmt.internal_reference ?? null,
+        display_reference: refundPmt.display_reference ?? null,
         payment_id: refundPmt.payment_id ?? undefined,
         notes: refundPmt.notes ?? undefined,
         paid_at: refundPmt.paid_at ?? undefined,
@@ -553,6 +558,8 @@ const Payments = () => {
         method: voidPmt.method,
         status: voidPmt.status,
         transaction_id: voidPmt.transaction_id,
+        internal_reference: voidPmt.internal_reference ?? null,
+        display_reference: voidPmt.display_reference ?? null,
         payment_id: voidPmt.payment_id ?? undefined,
         notes: voidPmt.notes ?? undefined,
         paid_at: voidPmt.paid_at ?? undefined,
@@ -595,6 +602,8 @@ const Payments = () => {
         method: refundPmt.method,
         status: refundPmt.status,
         transaction_id: refundPmt.transaction_id,
+        internal_reference: refundPmt.internal_reference ?? null,
+        display_reference: refundPmt.display_reference ?? null,
         payment_id: refundPmt.payment_id ?? undefined,
         notes: refundPmt.notes ?? undefined,
         paid_at: refundPmt.paid_at ?? undefined,
@@ -696,8 +705,8 @@ const Payments = () => {
       label: 'Transaction',
       group: 'Identifiers',
       sortable: true,
-      sortValue: p => p.transaction_id || `TXN-${p.id}`,
-      exportValue: p => p.transaction_id || `TXN-${p.id}`,
+      sortValue: p => paymentReference(p, `TXN-${p.id}`),
+      exportValue: p => paymentReference(p, `TXN-${p.id}`),
       render: p => {
         const isRefund = isRefundRecord(p);
         const isVoid = isVoidRecord(p);
@@ -705,7 +714,7 @@ const Payments = () => {
         return (
           <div className="flex flex-col">
             <span className="text-sm font-medium text-gray-900">
-              {p.transaction_id || `TXN-${p.id}`}
+              {paymentReference(p, `TXN-${p.id}`)}
             </span>
             <span className="text-xs text-gray-500">
               ID: {p.id}
@@ -1021,6 +1030,7 @@ const Payments = () => {
     searchFields: p => [
       p.id,
       p.transaction_id,
+      paymentReference(p),
       p.payment_id,
       p.customerName,
       p.customerEmail,

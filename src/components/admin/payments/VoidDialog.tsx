@@ -4,6 +4,7 @@ import StandardButton from '../../ui/StandardButton';
 import { voidPayment } from '../../../services/PaymentService';
 import type { VoidResponse } from '../../../types/Payment.types';
 import type { PaymentsPagePayment } from '../../../types/Payments.types';
+import { paymentReference } from '../../../utils/paymentReference';
 
 interface VoidDialogProps {
   payment: PaymentsPagePayment | null;
@@ -103,9 +104,9 @@ const VoidDialog: React.FC<VoidDialogProps> = ({
                 <span className="ml-2 text-gray-700">{payment.customerName || 'Guest'}</span>
               </div>
               <div>
-                <span className="text-gray-500">Transaction:</span>
+                <span className="text-gray-500">Reference:</span>
                 <span className="ml-2 font-mono text-xs text-gray-700">
-                  {payment.transaction_id ? payment.transaction_id.slice(0, 16) + (payment.transaction_id.length > 16 ? '...' : '') : 'N/A'}
+                  {paymentReference(payment, 'N/A')}
                 </span>
               </div>
             </div>

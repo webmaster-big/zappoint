@@ -162,6 +162,8 @@ export interface Payment {
   method: PaymentMethod;
   status: PaymentStatus;
   transaction_id: string;
+  internal_reference?: string | null;
+  display_reference?: string | null;
   payment_id?: string;
   external_reference?: string | null;
   notes?: string;
