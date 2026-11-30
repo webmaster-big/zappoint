@@ -22,7 +22,7 @@ export interface StripeCardElement {
 interface StripeElements {
   create: (
     type: 'cardNumber' | 'cardExpiry' | 'cardCvc',
-    options?: { style?: Record<string, Record<string, unknown>>; placeholder?: string; showIcon?: boolean },
+    options?: { style?: Record<string, Record<string, unknown>>; placeholder?: string; showIcon?: boolean; disableLink?: boolean },
   ) => StripeCardElement;
 }
 

@@ -386,7 +386,8 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
         allReady = resolve;
       });
       for (const [type, selector, set, placeholder] of fields) {
-        const el = elements.create(type, { style: STRIPE_STYLE, placeholder, ...(type === 'cardNumber' ? { showIcon: false } : {}) });
+        // No Link button: the card is always typed in the three fields, like on Authorize.Net.
+        const el = elements.create(type, { style: STRIPE_STYLE, placeholder, ...(type === 'cardNumber' ? { showIcon: false, disableLink: true } : {}) });
         const slot = slotFrom(set);
         el.on('change', (e) => {
           slot.change(e);
