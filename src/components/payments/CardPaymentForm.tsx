@@ -116,6 +116,12 @@ const STRIPE_STYLE = {
   base: { fontSize: '14px', lineHeight: '20px', fontFamily: SYSTEM_MONO, color: '#111827', '::placeholder': { color: '#9ca3af' } },
   invalid: { color: '#111827' },
 };
+// Stripe refusals caused by what the customer typed: they stay on Stripe and fix it there. Stripe
+// sends the reason as `code` or, for issuer declines, as `decline_code` (e.g. invalid_cvc).
+const STRIPE_INPUT_ERRORS = new Set([
+  'incorrect_cvc', 'invalid_cvc', 'incorrect_number', 'invalid_number', 'expired_card',
+  'invalid_expiry_month', 'invalid_expiry_year', 'incorrect_zip',
+]);
 // Stripe's fields must report ready within this time, otherwise the checkout moves to Authorize.Net.
 const STRIPE_READY_TIMEOUT_MS = 10_000;
 const PAYPAL_STYLE: Record<string, Record<string, string>> = {
@@ -702,10 +708,14 @@ const CardPaymentForm = forwardRef<CardPaymentFormHandle, Props>(function CardPa
           .catch((e: unknown): StripeConfirmResult => ({ error: { type: 'api_connection_error', message: (e as Error)?.message } }));
 
         if (result.error) {
-          // A typo the customer can fix stays on Stripe.
-          if (result.error.type === 'validation_error') throw new Error(result.error.message || 'Please check your card details.');
-          // Refused card, 3-D Secure not completed, or Stripe.js failed: nothing was captured, so the
-          // checkout moves to Authorize.Net once (same rule as PayPal). An authorisation that did
+          // A typo the customer can fix stays on Stripe: incomplete fields, or a wrong CVC, number,
+          // expiry or ZIP reported by Stripe or the bank. The same payment can be confirmed again.
+          const reason = [result.error.code, result.error.decline_code];
+          if (result.error.type === 'validation_error' || reason.some((r) => r && STRIPE_INPUT_ERRORS.has(r))) {
+            throw new Error(result.error.message || 'Please check your card details and try again.');
+          }
+          // Any other refusal, 3-D Secure not completed, or Stripe.js failed: nothing was captured, so
+          // the checkout moves to Authorize.Net once (same rule as PayPal). An authorisation that did
           // happen is released by the server and never captured.
           if (await switchFrom('stripe', 'stripe_not_completed')) throw new CardProcessorSwitchedError();
           throw new Error(result.error.message || 'Your payment could not be processed. No charges were made to your card. Please check your card details and try again.');
