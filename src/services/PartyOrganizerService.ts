@@ -59,7 +59,7 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-const keyParams = (key?: string | null) => (key ? { params: { k: key } } : {});
+const keyParams = (key?: string | null) => (key ? { headers: { 'X-Party-Key': key } } : {});
 
 const partyOrganizerService = {
   async get(bookingId: number, key?: string | null): Promise<PartyOrganizerView> {
@@ -89,6 +89,9 @@ const partyOrganizerService = {
 
 export const partyErrorStatus = (error: unknown): number | undefined =>
   (error as { response?: { status?: number } })?.response?.status;
+
+export const partyErrorCode = (error: unknown): string | undefined =>
+  (error as { response?: { data?: { code?: string } } })?.response?.data?.code;
 
 export const partyErrorMessage = (error: unknown, fallback: string): string => {
   const response = (error as { response?: { status?: number; data?: { success?: boolean; message?: string } } })?.response;

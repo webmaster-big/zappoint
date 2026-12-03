@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { MessageSquare, RefreshCcw, X, Send, RotateCcw, Power, Pencil, AlertTriangle } from 'lucide-react';
+import { MessageSquare, RefreshCcw, X, Send, RotateCcw, Power, Pencil, AlertTriangle, MapPin, Plus, Trash2 } from 'lucide-react';
 import {
   getAllSmsNotifications,
   getSmsOptions,
@@ -9,8 +9,12 @@ import {
   sendTestSms,
   seedSmsDefaults,
   smsSegments,
+  previewSms,
+  createSmsLocationVersion,
+  deleteSmsNotification,
   type SmsNotification,
   type SmsOptions,
+  type SmsPreview,
 } from '../../../services/SmsNotificationService';
 import Toast from '../../../components/ui/Toast';
 import StandardButton from '../../../components/ui/StandardButton';
@@ -22,6 +26,7 @@ const SEGMENT_LABEL: Record<string, string> = {
   package: 'Parties',
   attraction: 'Attractions',
   event: 'Events',
+  waiver: 'Waivers',
   all: 'All Segments',
 };
 
@@ -151,6 +156,11 @@ const SmsNotifications = () => {
                           {n.is_body_customized && (
                             <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">Customized</span>
                           )}
+                          {n.location_id !== null && (
+                            <span className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">
+                              <MapPin size={10} /> {n.location?.name ?? 'Location'} version
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-gray-500 truncate mt-0.5">{body}</p>
                         <p className="text-[11px] text-gray-400 mt-0.5">
@@ -178,11 +188,25 @@ const SmsNotifications = () => {
 
       {editing && options && (
         <EditModal
+          key={editing.id}
           notification={editing}
+          allItems={items}
+          locations={options.locations ?? []}
           smsConfigured={options.sms_configured}
           recipientTypes={options.recipient_types}
           themeColor={themeColor}
           onClose={() => setEditing(null)}
+          onOpen={(n) => setEditing(n)}
+          onVersionCreated={(version) => {
+            setItems((prev) => [...prev, version]);
+            setEditing(version);
+            showSuccess(`Version for ${version.location?.name ?? 'the location'} added`);
+          }}
+          onDeleted={(id) => {
+            setItems((prev) => prev.filter((x) => x.id !== id));
+            setEditing(null);
+            showSuccess('Location version deleted. That location uses the company wording again.');
+          }}
           onSaved={(updated) => {
             setItems((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
             setEditing(null);
@@ -198,6 +222,11 @@ const SmsNotifications = () => {
 
 interface EditModalProps {
   notification: SmsNotification;
+  allItems: SmsNotification[];
+  locations: { id: number; name: string }[];
+  onOpen: (n: SmsNotification) => void;
+  onVersionCreated: (n: SmsNotification) => void;
+  onDeleted: (id: number) => void;
   smsConfigured: boolean;
   recipientTypes: Record<string, string>;
   themeColor: string;
@@ -207,17 +236,70 @@ interface EditModalProps {
   onTestResult: (msg: string, ok: boolean) => void;
 }
 
-function EditModal({ notification, smsConfigured, recipientTypes, themeColor, onClose, onSaved, onError, onTestResult }: EditModalProps) {
+function EditModal({ notification, allItems, locations, onOpen, onVersionCreated, onDeleted, smsConfigured, recipientTypes, themeColor, onClose, onSaved, onError, onTestResult }: EditModalProps) {
   const [body, setBody] = useState(notification.effective_body ?? notification.body ?? notification.default_body ?? '');
   const [recipients, setRecipients] = useState<string[]>(notification.recipient_types ?? []);
   const [active, setActive] = useState(notification.is_active);
   const [saving, setSaving] = useState(false);
   const [testPhone, setTestPhone] = useState('');
   const [testing, setTesting] = useState(false);
+  const [preview, setPreview] = useState<{ body: string; result: SmsPreview } | null>(null);
+  const [versionLocation, setVersionLocation] = useState('');
+  const [workingOnVersion, setWorkingOnVersion] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await previewSms(notification.trigger_type, body);
+        if (!cancelled) setPreview({ body, result: res.data });
+      } catch {
+        if (!cancelled) setPreview(null);
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [body, notification.trigger_type]);
+
+  const problems = preview && preview.body === body ? preview.result.problems : [];
+  const isWaiverText = notification.entity_type === 'waiver';
+  const isLocationVersion = notification.location_id !== null;
+  const versions = !isLocationVersion && isWaiverText && notification.default_key
+    ? allItems.filter((item) => item.default_key === notification.default_key && item.location_id !== null)
+    : [];
+  const freeLocations = locations.filter((location) => !versions.some((version) => version.location_id === location.id));
+  const mergeFields = isWaiverText ? ['{{waiver_link}}', ...COMMON_FIELDS] : COMMON_FIELDS;
+
+  const addVersion = async () => {
+    if (!versionLocation) return;
+    setWorkingOnVersion(true);
+    try {
+      const res = await createSmsLocationVersion(notification.id, Number(versionLocation));
+      onVersionCreated(res.data);
+    } catch (e) {
+      onError(e);
+    } finally {
+      setWorkingOnVersion(false);
+    }
+  };
+
+  const removeVersion = async () => {
+    setWorkingOnVersion(true);
+    try {
+      await deleteSmsNotification(notification.id);
+      onDeleted(notification.id);
+    } catch (e) {
+      onError(e);
+    } finally {
+      setWorkingOnVersion(false);
+    }
+  };
 
   const segs = smsSegments(body);
   const chars = [...body].length;
-  const isCustomized = notification.is_default && body !== (notification.default_body ?? '');
+  const isCustomized = (notification.is_default || (notification.default_key != null && notification.default_body != null)) && body !== (notification.default_body ?? '');
 
   const toggleRecipient = (key: string) => {
     setRecipients((prev) => (prev.includes(key) ? prev.filter((r) => r !== key) : [...prev, key]));
@@ -299,10 +381,74 @@ function EditModal({ notification, smsConfigured, recipientTypes, themeColor, on
             </div>
           </div>
 
+          {preview && preview.body === body && (
+            <div>
+              <label className="block text-xs font-medium text-gray-700 mb-1">Preview with sample details</label>
+              <p className="whitespace-pre-wrap rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-800" data-testid="sms-preview">
+                {preview.result.message || '(empty)'}
+              </p>
+              <p className="mt-1 text-[11px] text-gray-400">
+                {preview.result.characters} chars · {preview.result.segments} segment{preview.result.segments === 1 ? '' : 's'}
+                {preview.result.unicode ? ' · special characters make each segment shorter' : ''}
+              </p>
+            </div>
+          )}
+
+          {problems.length > 0 && (
+            <ul className="space-y-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700" role="alert" data-testid="sms-problems">
+              {problems.map((problem) => <li key={problem}>{problem}</li>)}
+            </ul>
+          )}
+
+          {isLocationVersion && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+              <span className="inline-flex items-center gap-1"><MapPin size={12} /> Used at {notification.location?.name ?? 'this location'} instead of the company wording.</span>
+              <button onClick={removeVersion} disabled={workingOnVersion} className="inline-flex items-center gap-1 font-medium text-red-600 hover:text-red-700 disabled:opacity-50">
+                <Trash2 size={12} /> Delete this version
+              </button>
+            </div>
+          )}
+
+          {!isLocationVersion && isWaiverText && notification.default_key && (
+            <div>
+              <label className="block text-xs font-medium text-gray-700 mb-1">Location versions</label>
+              <p className="mb-2 text-[11px] text-gray-500">Every location sends the company wording above unless it has its own version here.</p>
+              {versions.length > 0 && (
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {versions.map((version) => (
+                    <button
+                      key={version.id}
+                      onClick={() => onOpen(version)}
+                      className="inline-flex items-center gap-1 rounded border border-blue-200 px-2 py-1 text-xs text-blue-700 hover:bg-blue-50"
+                    >
+                      <MapPin size={11} /> {version.location?.name ?? `Location ${version.location_id}`}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {freeLocations.length > 0 && (
+                <div className="flex gap-2">
+                  <select
+                    value={versionLocation}
+                    onChange={(e) => setVersionLocation(e.target.value)}
+                    aria-label="Location for a new version"
+                    className={`flex-1 border border-gray-200 rounded-lg px-3 py-2 text-sm bg-white focus:ring-2 focus:ring-${themeColor}-500 outline-none`}
+                  >
+                    <option value="">Choose a location…</option>
+                    {freeLocations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}
+                  </select>
+                  <StandardButton variant="secondary" size="md" icon={Plus} loading={workingOnVersion} disabled={!versionLocation} onClick={addVersion}>
+                    Add version
+                  </StandardButton>
+                </div>
+              )}
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-medium text-gray-700 mb-1">Insert merge field</label>
             <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-              {COMMON_FIELDS.map((f) => (
+              {mergeFields.map((f) => (
                 <button
                   key={f}
                   onClick={() => insertField(f)}
@@ -350,7 +496,7 @@ function EditModal({ notification, smsConfigured, recipientTypes, themeColor, on
 
         <div className="flex justify-end gap-2 px-6 py-3 border-t border-gray-100 bg-gray-50 rounded-b-2xl">
           <StandardButton variant="secondary" size="md" onClick={onClose} disabled={saving}>Cancel</StandardButton>
-          <StandardButton variant="primary" size="md" loading={saving} onClick={save}>Save</StandardButton>
+          <StandardButton variant="primary" size="md" loading={saving} disabled={problems.length > 0} onClick={save}>Save</StandardButton>
         </div>
       </div>
     </div>

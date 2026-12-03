@@ -149,6 +149,7 @@ const transformPayment = (payment: Payment): PaymentsPagePayment => {
     customer_id: payment.customer_id,
     location_id: payment.location_id,
     amount: Number.isFinite(Number(payment.amount)) ? Number(payment.amount) : 0,
+    booking_fee: Number(payment.booking_fee) || 0,
     currency: payment.currency,
     method: payment.method,
     status: payment.status,
@@ -264,17 +265,18 @@ const Payments = () => {
     gift_card: { icon: Gift, label: 'Gift Card', color: 'bg-emerald-100 text-emerald-800' }
   };
 
+  const charged = (p: { amount: number; booking_fee?: number }) => p.amount + (p.booking_fee ?? 0);
   const metrics: PaymentsMetrics = {
     totalPayments: payments.length,
-    totalRevenue: payments.reduce((sum, p) => sum + p.amount, 0),
+    totalRevenue: payments.reduce((sum, p) => sum + charged(p), 0),
     completedPayments: payments.filter(p => p.status === 'completed').length,
-    completedRevenue: payments.filter(p => p.status === 'completed').reduce((sum, p) => sum + p.amount, 0),
+    completedRevenue: payments.filter(p => p.status === 'completed').reduce((sum, p) => sum + charged(p), 0),
     pendingPayments: payments.filter(p => p.status === 'pending').length,
-    pendingRevenue: payments.filter(p => p.status === 'pending').reduce((sum, p) => sum + p.amount, 0),
+    pendingRevenue: payments.filter(p => p.status === 'pending').reduce((sum, p) => sum + charged(p), 0),
     refundedPayments: payments.filter(p => p.status === 'refunded').length,
-    refundedAmount: payments.filter(p => p.status === 'refunded').reduce((sum, p) => sum + p.amount, 0),
+    refundedAmount: payments.filter(p => p.status === 'refunded').reduce((sum, p) => sum + charged(p), 0),
     voidedPayments: payments.filter(p => p.status === 'voided').length,
-    voidedAmount: payments.filter(p => p.status === 'voided').reduce((sum, p) => sum + p.amount, 0)
+    voidedAmount: payments.filter(p => p.status === 'voided').reduce((sum, p) => sum + charged(p), 0)
   };
 
   const metricCards = [
@@ -510,6 +512,7 @@ const Payments = () => {
         customer_id: refundPmt.customer_id ?? undefined,
         location_id: refundPmt.location_id,
         amount: Number(refundPmt.amount),
+        booking_fee: Number(refundPmt.booking_fee) || 0,
         currency: refundPmt.currency,
         method: refundPmt.method,
         status: refundPmt.status,
@@ -554,6 +557,7 @@ const Payments = () => {
         customer_id: voidPmt.customer_id ?? undefined,
         location_id: voidPmt.location_id,
         amount: Number(voidPmt.amount),
+        booking_fee: Number(voidPmt.booking_fee) || 0,
         currency: voidPmt.currency,
         method: voidPmt.method,
         status: voidPmt.status,
@@ -598,6 +602,7 @@ const Payments = () => {
         customer_id: refundPmt.customer_id ?? undefined,
         location_id: refundPmt.location_id,
         amount: Number(refundPmt.amount),
+        booking_fee: Number(refundPmt.booking_fee) || 0,
         currency: refundPmt.currency,
         method: refundPmt.method,
         status: refundPmt.status,
@@ -795,17 +800,28 @@ const Payments = () => {
       sortable: true,
       sortValue: p => p.amount,
       exportValue: p => p.amount.toFixed(2),
-      render: p => (
-        p.status === 'refunded' || p.status === 'voided' ? (
-          <span className="text-sm font-bold text-red-600">
-            -${p.amount.toFixed(2)}
-          </span>
-        ) : (
-          <span className="text-sm font-bold text-gray-900">
-            ${p.amount.toFixed(2)}
-          </span>
-        )
-      ),
+      render: p => {
+        const isReturned = p.status === 'refunded' || p.status === 'voided';
+        const bookingFee = p.booking_fee ?? 0;
+        return (
+          <div className="flex flex-col">
+            {isReturned ? (
+              <span className="text-sm font-bold text-red-600">
+                -${p.amount.toFixed(2)}
+              </span>
+            ) : (
+              <span className="text-sm font-bold text-gray-900">
+                ${p.amount.toFixed(2)}
+              </span>
+            )}
+            {bookingFee > 0 && (
+              <span className="text-xs text-gray-500 whitespace-nowrap">
+                {isReturned ? `-$${bookingFee.toFixed(2)} booking fee returned` : `+$${bookingFee.toFixed(2)} booking fee`}
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'method',
@@ -1102,6 +1118,7 @@ const Payments = () => {
         { label: 'Payable ID', value: p => p.payable_id ?? '' },
         { label: 'Description', value: p => p.payableDescription || '' },
         { label: 'Customer Email', value: p => p.customerEmail || '' },
+        { label: 'Booking Fee', value: p => (p.booking_fee ?? 0).toFixed(2) },
         { label: 'Currency', value: p => p.currency },
         { label: 'Gateway Payment ID', value: p => p.payment_id || '' },
         { label: 'Record Type', value: p => isRefundRecord(p) ? 'Refund' : isVoidRecord(p) ? 'Void' : 'Payment' },

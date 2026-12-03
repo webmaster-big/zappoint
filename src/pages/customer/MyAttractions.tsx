@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { attractionPurchaseService } from '../../services/AttractionPurchaseService';
 import { cardFromPayments } from '../../utils/cardLabel';
+import { netBookingFee, withBookingFee } from '../../utils/bookingFee';
 import type { AttractionPurchase } from '../../services/AttractionPurchaseService';
 import { getImageUrl } from '../../utils/storage';
 import { generatePurchaseQRCode, generateOrderQRCode } from '../../utils/qrcode';
@@ -348,7 +349,7 @@ const MyAttractions = () => {
                           <div className="flex items-center gap-3 mt-2">
                             <span className="inline-flex items-center gap-1 text-sm font-semibold text-gray-900">
                               <DollarSign size={13} className="text-emerald-500" />
-                              {parseFloat(String(purchase.total_amount)).toFixed(2)}
+                              {withBookingFee(Number(purchase.total_amount) || 0, netBookingFee(purchase.payments)).toFixed(2)}
                             </span>
                             {purchase.attraction?.category && (
                               <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">
@@ -444,8 +445,8 @@ const MyAttractions = () => {
                                 </div>
                               )}
                               <div className="flex justify-between">
-                                <span className="text-gray-500">Total</span>
-                                <span className="font-semibold text-gray-900">${parseFloat(String(purchase.total_amount)).toFixed(2)}</span>
+                                <span className="text-gray-500">{netBookingFee(purchase.payments) > 0 ? 'Total (incl. booking fee)' : 'Total'}</span>
+                                <span className="font-semibold text-gray-900">${withBookingFee(Number(purchase.total_amount) || 0, netBookingFee(purchase.payments)).toFixed(2)}</span>
                               </div>
                               {purchase.checked_in_at && (
                                 <div className="flex justify-between items-center">
@@ -606,9 +607,15 @@ const MyAttractions = () => {
                     <span className="text-blue-700 font-medium">{formatDate(selectedPurchase.checked_in_at)}</span>
                   </div>
                 )}
+                {netBookingFee(selectedPurchase.payments) > 0 && (
+                  <div className="flex justify-between" data-testid="purchase-booking-fee">
+                    <span className="text-gray-500">Booking fee</span>
+                    <span className="text-gray-800">${netBookingFee(selectedPurchase.payments).toFixed(2)}</span>
+                  </div>
+                )}
                 <div className="border-t border-gray-200 pt-3 flex justify-between">
-                  <span className="font-semibold text-gray-900">Total</span>
-                  <span className="font-bold text-lg text-blue-600">${parseFloat(String(selectedPurchase.total_amount)).toFixed(2)}</span>
+                  <span className="font-semibold text-gray-900">{netBookingFee(selectedPurchase.payments) > 0 ? 'Total (incl. booking fee)' : 'Total'}</span>
+                  <span className="font-bold text-lg text-blue-600">${withBookingFee(Number(selectedPurchase.total_amount) || 0, netBookingFee(selectedPurchase.payments)).toFixed(2)}</span>
                 </div>
               </div>
 

@@ -1,4 +1,4 @@
-import { Fragment, useState, useEffect, useRef } from 'react';
+import { Fragment, useState, useEffect, useRef, useCallback } from 'react';
 import {
   Download,
   RefreshCcw,
@@ -8,7 +8,6 @@ import {
   TrendingDown,
   Minus,
   Hash,
-  DollarSign,
   Tag,
   Receipt,
   BadgePercent,
@@ -18,6 +17,9 @@ import {
   Globe,
   Store,
   HelpCircle,
+  Wallet,
+  Layers,
+  type LucideIcon,
 } from 'lucide-react';
 import { useThemeColor } from '../../../hooks/useThemeColor';
 import StandardButton from '../../../components/ui/StandardButton';
@@ -25,25 +27,23 @@ import DateRangeCalendar from '../../../components/ui/DateRangeCalendar';
 import Toast from '../../../components/ui/Toast';
 import CounterAnimation from '../../../components/ui/CounterAnimation';
 import InfoTooltip from '../../../components/ui/InfoTooltip';
+import ManageCardsMenu from '../../../components/admin/accounting/ManageCardsMenu';
+import CardDetailModal, { type CardDetailScope, type CardDetailTarget } from '../../../components/admin/accounting/CardDetailModal';
+import { useCardPreferences } from '../../../components/admin/accounting/useCardPreferences';
+import { formatCurrency, formatDateRange, formatSignedCurrency } from '../../../components/admin/accounting/accountingFormat';
 import { accountingAnalyticsService } from '../../../services/AccountingAnalyticsService';
 import { useLocationScope } from '../../../contexts/LocationContext';
 import { michiganTodayKey } from '../../../utils/dashboardTimeframe';
 import type {
   AccountingReportResponse,
+  AccountingSummary,
+  BaseCardKey,
   CategoryData,
   CategoryItem,
   DailyReceipts,
   ReceiptsGroupBy,
   ReceiptsTotals,
 } from '../../../types/AccountingAnalytics.types';
-
-const formatCurrency = (value: number): string => {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 2,
-  }).format(value);
-};
 
 const calculateChange = (primary: number, compare: number): { value: number; display: string; direction: 'up' | 'down' | 'neutral' } => {
   if (compare === 0 && primary === 0) return { value: 0, display: '0%', direction: 'neutral' };
@@ -116,15 +116,78 @@ const RECEIPT_COLUMNS: Array<{ key: keyof Omit<ReceiptsTotals, 'total'>; label: 
 const formatReceiptDay = (date: string): string =>
   new Date(date + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 
-const formatSignedCurrency = (value: number): string => (value < 0 ? `-${formatCurrency(Math.abs(value))}` : formatCurrency(value));
+interface SummaryCardDef {
+  key: BaseCardKey;
+  label: string;
+  icon: LucideIcon;
+  isCurrency: boolean;
+  isNegative?: boolean;
+  tooltip: string;
+  read: (summary: AccountingSummary) => number;
+}
 
-const formatDateRange = (start: string, end: string): string => {
-  const s = new Date(start + 'T00:00:00');
-  const e = new Date(end + 'T00:00:00');
-  const opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' };
-  const optsNoYear: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
-  if (start === end) return s.toLocaleDateString('en-US', opts);
-  return `${s.toLocaleDateString('en-US', optsNoYear)} - ${e.toLocaleDateString('en-US', opts)}`;
+interface SummaryCardView {
+  key: string;
+  label: string;
+  value: number;
+  compareValue: number | null;
+  icon: LucideIcon;
+  isCurrency: boolean;
+  isNegative: boolean;
+  tooltip?: string;
+  note?: string;
+}
+
+const collectedOf = (summary: AccountingSummary): number =>
+  summary.collected ?? summary.grand_total + (summary.booking_fee ?? 0);
+
+const BASE_CARDS: SummaryCardDef[] = [
+  { key: 'quantity_sold', label: 'Qty Sold', icon: Hash, isCurrency: false, tooltip: 'Total number of items sold', read: summary => summary.quantity_sold },
+  { key: 'discount_amount', label: 'Discounts', icon: Tag, isCurrency: true, isNegative: true, tooltip: 'Total discounts applied', read: summary => summary.discount_amount },
+  { key: 'tax_amount', label: 'Tax Charged', icon: Landmark, isCurrency: true, tooltip: 'Billed tax', read: summary => summary.tax_amount },
+  { key: 'total_billed', label: 'Total Billed', icon: CircleDollarSign, isCurrency: true, tooltip: 'The bill after discounts', read: summary => summary.total_billed },
+  { key: 'collected', label: 'Collected', icon: Receipt, isCurrency: true, tooltip: 'Paid so far on these bookings and purchases, including booking fees. Each payment is counted once.', read: collectedOf },
+  { key: 'booking_fee', label: 'Booking Fee', icon: BadgePercent, isCurrency: true, tooltip: 'Booking fees charged on booking-site card payments, minus fees returned by refunds.', read: summary => summary.booking_fee ?? 0 },
+  { key: 'deposits', label: 'Deposits', icon: Wallet, isCurrency: true, tooltip: 'First payments that did not pay the order in full, before the booking fee. A paid-in-full payment is not a deposit.', read: summary => summary.deposits ?? 0 },
+  { key: 'collected_via_gateway', label: 'Authorize Payment', icon: CreditCard, isCurrency: true, tooltip: 'Total collected via Authorize.Net, including booking fees taken through Authorize.Net. In-store payments are not included.', read: summary => summary.collected_via_gateway },
+  { key: 'collected_via_gateway_net', label: 'Gateway Net', icon: CreditCard, isCurrency: true, tooltip: 'Gateway collected minus fees and taxes. In-store payments are not included.', read: summary => summary.collected_via_gateway_net },
+];
+
+const CARD_GRID_CLASS = 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3';
+
+const buildSummaryCards = (data: AccountingReportResponse['data']): { base: SummaryCardView[]; categories: SummaryCardView[] } => {
+  const summary = data.primary.summary;
+  const comparison = data.comparison?.summary ?? null;
+  const comparisonCategories = data.comparison?.category_cards;
+
+  const base = BASE_CARDS.map((card): SummaryCardView => ({
+    key: card.key,
+    label: card.label,
+    value: card.read(summary),
+    compareValue: comparison ? card.read(comparison) : null,
+    icon: card.icon,
+    isCurrency: card.isCurrency,
+    isNegative: card.isNegative ?? false,
+    tooltip: card.tooltip,
+  }));
+
+  const categories = (data.primary.category_cards ?? []).map((card): SummaryCardView => {
+    const records = Number(card.records) || 0;
+    return {
+      key: card.key,
+      label: card.name,
+      value: card.collected,
+      compareValue: Array.isArray(comparisonCategories)
+        ? comparisonCategories.find(entry => entry.key === card.key)?.collected ?? 0
+        : null,
+      icon: Layers,
+      isCurrency: true,
+      isNegative: false,
+      note: `${records.toLocaleString()} ${records === 1 ? 'sale' : 'sales'}`,
+    };
+  });
+
+  return { base, categories };
 };
 
 const AccountingAnalytics: React.FC = () => {
@@ -160,12 +223,17 @@ const AccountingAnalytics: React.FC = () => {
 
   const reportRequest = useRef(0);
 
+  const [detailCard, setDetailCard] = useState<{ target: CardDetailTarget; scope: CardDetailScope } | null>(null);
+  const closeCardDetail = useCallback(() => setDetailCard(null), []);
+  const showCardError = useCallback((message: string) => setToast({ message, type: 'error' }), []);
+  const cardPrefs = useCardPreferences(showCardError);
+
   const fetchReport = async (showRefreshing = false) => {
     if (!startDate) return;
 
     const request = ++reportRequest.current;
 
-    const cacheKey = `zapzone_acct_report_${locationCacheKey}_${startDate}_${endDate || ''}_${viewMode}_${categoryFilter || 'all'}_${receiptsGroupBy}`;
+    const cacheKey = `zapzone_acct_report_v2_${locationCacheKey}_${startDate}_${endDate || ''}_${viewMode}_${categoryFilter || 'all'}_${receiptsGroupBy}`;
 
     if (!showRefreshing && !reportData) {
       try {
@@ -404,65 +472,162 @@ const AccountingAnalytics: React.FC = () => {
 
       {reportData?.primary?.summary && (() => {
         const summary = reportData.primary.summary;
-        const comparison = reportData.comparison?.summary;
-        const metrics = [
-          { label: 'Qty Sold', value: summary.quantity_sold, compareValue: comparison?.quantity_sold, icon: Hash, isCurrency: false, tooltip: 'Total number of items sold', change: comparison ? calculateChange(summary.quantity_sold, comparison.quantity_sold) : null },
-          { label: 'Gross Sales', value: summary.gross_sales, compareValue: comparison?.gross_sales, icon: DollarSign, isCurrency: true, tooltip: 'Total revenue before discounts', change: comparison ? calculateChange(summary.gross_sales, comparison.gross_sales) : null },
-          { label: 'Discounts', value: summary.discount_amount, compareValue: comparison?.discount_amount, icon: Tag, isCurrency: true, isNegative: true, tooltip: 'Total discounts applied', change: comparison ? calculateChange(summary.discount_amount, comparison.discount_amount) : null },
-          { label: 'Customer Fees', value: summary.fee_amount, compareValue: comparison?.fee_amount, icon: BadgePercent, isCurrency: true, tooltip: 'Billed non-tax charges', change: comparison ? calculateChange(summary.fee_amount, comparison.fee_amount) : null },
-          { label: 'Tax Charged', value: summary.tax_amount, compareValue: comparison?.tax_amount, icon: Landmark, isCurrency: true, tooltip: 'Billed tax', change: comparison ? calculateChange(summary.tax_amount, comparison.tax_amount) : null },
-          { label: 'Total Billed', value: summary.total_billed, compareValue: comparison?.total_billed, icon: CircleDollarSign, isCurrency: true, tooltip: 'The bill after discounts', change: comparison ? calculateChange(summary.total_billed, comparison.total_billed) : null },
-          { label: 'Collected', value: summary.grand_total, compareValue: comparison?.grand_total, icon: Receipt, isCurrency: true, tooltip: 'Paid so far on these bookings and orders, whenever the payment posted. Daily receipts by posting day are above.', change: comparison ? calculateChange(summary.grand_total, comparison.grand_total) : null },
-          { label: 'Authorize Payment', value: summary.collected_via_gateway, compareValue: comparison?.collected_via_gateway, icon: CreditCard, isCurrency: true, tooltip: 'Total collected via Authorize.Net. In-store payments are not included.', change: comparison ? calculateChange(summary.collected_via_gateway, comparison.collected_via_gateway) : null },
-          { label: 'Gateway Net', value: summary.collected_via_gateway_net, compareValue: comparison?.collected_via_gateway_net, icon: CreditCard, isCurrency: true, tooltip: 'Gateway collected minus fees and taxes. In-store payments are not included.', change: comparison ? calculateChange(summary.collected_via_gateway_net, comparison.collected_via_gateway_net) : null },
+        const { base, categories } = buildSummaryCards(reportData);
+        const hiddenCards = new Set(cardPrefs.hidden);
+        const visibleBase = base.filter(card => !hiddenCards.has(card.key));
+        const visibleCategories = categories.filter(card => !hiddenCards.has(card.key));
+        const cardOptions = [
+          ...base.map(card => ({ key: card.key, label: card.label, group: 'Summary' })),
+          ...categories.map(card => ({ key: card.key, label: card.label, group: 'Categories' })),
         ];
+        const openCard = (card: SummaryCardView) => {
+          setDetailCard({
+            target: {
+              key: card.key,
+              label: card.label,
+              value: card.value,
+              isCurrency: card.isCurrency,
+              isNegative: card.isNegative,
+            },
+            scope: {
+              location_id: reportData.location?.id ?? null,
+              location_name: reportData.location?.name ?? '',
+              start_date: reportData.start_date,
+              end_date: reportData.end_date,
+              view_mode: reportData.view_mode,
+              category_filter: reportData.filters_applied?.category_filter ?? null,
+              payment_status: reportData.filters_applied?.payment_status,
+            },
+          });
+        };
+        const renderCard = (card: SummaryCardView) => {
+          const Icon = card.icon;
+          const change = card.compareValue !== null ? calculateChange(card.value, card.compareValue) : null;
+          const valueText = card.isCurrency
+            ? `${card.isNegative ? '-' : ''}${formatCurrency(card.value)}`
+            : card.value.toLocaleString();
+          return (
+            <div
+              key={card.key}
+              role="button"
+              tabIndex={0}
+              aria-haspopup="dialog"
+              aria-label={`${card.label}: ${valueText}. Show details`}
+              onClick={() => openCard(card)}
+              onKeyDown={event => {
+                if (event.target !== event.currentTarget) return;
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  openCard(card);
+                }
+              }}
+              className="bg-white rounded-xl p-3 shadow-sm border border-gray-100 cursor-pointer select-none transition-shadow hover:shadow-md hover:border-gray-300 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-start gap-1">
+                    <p className="text-[11px] font-medium text-gray-500 leading-tight">{card.label}</p>
+                    {card.tooltip && (
+                      <span className="inline-flex shrink-0" onClick={event => event.stopPropagation()}>
+                        <InfoTooltip
+                          content={card.tooltip}
+                          size={12}
+                          widthClass="w-64"
+                          iconClassName="text-gray-300 hover:text-gray-500"
+                        />
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1">
+                    {card.isCurrency ? (
+                      <span className={`text-sm font-bold ${card.isNegative ? 'text-red-600' : 'text-gray-900'}`}>
+                        {valueText}
+                      </span>
+                    ) : (
+                      <CounterAnimation value={card.value} className="text-sm font-bold text-gray-900" />
+                    )}
+                  </div>
+                  {change && card.compareValue !== null ? (
+                    <div className="mt-0.5">
+                      <p className="text-[10px] text-gray-400">
+                        vs {card.isCurrency ? `${card.isNegative ? '-' : ''}${formatCurrency(card.compareValue)}` : card.compareValue}
+                      </p>
+                      <p className={`text-[10px] flex items-center gap-0.5 ${
+                        change.direction === 'up' ? 'text-green-600' : change.direction === 'down' ? 'text-red-600' : 'text-gray-400'
+                      }`}>
+                        {change.direction === 'up' ? <TrendingUp className="w-2.5 h-2.5" /> : change.direction === 'down' ? <TrendingDown className="w-2.5 h-2.5" /> : <Minus className="w-2.5 h-2.5" />}
+                        {change.display}
+                      </p>
+                    </div>
+                  ) : !card.note ? (
+                    <p className="text-[10px] mt-0.5 text-gray-400">&nbsp;</p>
+                  ) : null}
+                  {card.note && <p className="text-[10px] mt-0.5 text-gray-400">{card.note}</p>}
+                </div>
+                <div className={`p-1 bg-${themeColor}-50 rounded-md flex-shrink-0`}>
+                  <Icon className={`w-3.5 h-3.5 text-${themeColor}-600`} />
+                </div>
+              </div>
+            </div>
+          );
+        };
         return (
           <div className="mb-6">
-            <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2 sm:gap-3">
-            {metrics.map((metric, index) => {
-              const Icon = metric.icon;
-              return (
-                <div key={index} className="bg-white rounded-xl p-3 shadow-sm border border-gray-100 group relative">
-                  <div className="flex items-center justify-between gap-1">
-                    <div className="flex-1 min-w-0">
-                      <p className="text-[11px] font-medium text-gray-500">{metric.label}</p>
-                      <div className="mt-1">
-                        {metric.isCurrency ? (
-                          <span className={`text-sm font-bold ${metric.isNegative ? 'text-red-600' : 'text-gray-900'}`}>
-                            {metric.isNegative ? '-' : ''}{formatCurrency(metric.value)}
-                          </span>
-                        ) : (
-                          <CounterAnimation value={metric.value} className="text-sm font-bold text-gray-900" />
-                        )}
-                      </div>
-                      {metric.change ? (
-                        <div className="mt-0.5">
-                          <p className="text-[10px] text-gray-400">
-                            vs {metric.isCurrency ? `${metric.isNegative ? '-' : ''}${formatCurrency(metric.compareValue!)}` : metric.compareValue}
-                          </p>
-                          <p className={`text-[10px] flex items-center gap-0.5 ${
-                            metric.change.direction === 'up' ? 'text-green-600' : metric.change.direction === 'down' ? 'text-red-600' : 'text-gray-400'
-                          }`}>
-                            {metric.change.direction === 'up' ? <TrendingUp className="w-2.5 h-2.5" /> : metric.change.direction === 'down' ? <TrendingDown className="w-2.5 h-2.5" /> : <Minus className="w-2.5 h-2.5" />}
-                            {metric.change.display}
-                          </p>
-                        </div>
-                      ) : (
-                        <p className="text-[10px] mt-0.5 text-gray-400">&nbsp;</p>
-                      )}
-                    </div>
-                    <div className={`p-1 bg-${themeColor}-50 rounded-md flex-shrink-0`}>
-                      <Icon className={`w-3.5 h-3.5 text-${themeColor}-600`} />
-                    </div>
-                  </div>
-                  <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 hidden group-hover:block w-48 px-2.5 py-1.5 bg-gray-900 text-white text-xs rounded-lg shadow-lg z-50 text-center pointer-events-none">
-                    {metric.tooltip}
-                    <div className="absolute left-1/2 -translate-x-1/2 top-full w-0 h-0 border-l-4 border-r-4 border-t-4 border-l-transparent border-r-transparent border-t-gray-900"></div>
-                  </div>
-                </div>
-              );
-            })}
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-lg font-semibold text-gray-900">Summary</h2>
+                <p className="text-xs sm:text-sm text-gray-500">Click a card to see the payments and sales behind it.</p>
+              </div>
+              <ManageCardsMenu
+                options={cardOptions}
+                hidden={hiddenCards}
+                ready={cardPrefs.ready}
+                loaded={cardPrefs.loaded}
+                onToggle={cardPrefs.toggle}
+                onShowAll={cardPrefs.showAll}
+                onReload={cardPrefs.reload}
+                onReloadFailed={() => setToast({ message: 'Your card choices could not be loaded. Please try again.', type: 'error' })}
+              />
             </div>
+            {!cardPrefs.ready ? (
+              <div className={CARD_GRID_CLASS} aria-hidden="true">
+                {base.map(card => (
+                  <div key={card.key} className="bg-white rounded-xl p-3 shadow-sm border border-gray-100 animate-pulse">
+                    <div className="h-2.5 w-16 rounded bg-gray-200" />
+                    <div className="mt-2 h-4 w-20 rounded bg-gray-200" />
+                    <div className="mt-2 h-2.5 w-10 rounded bg-gray-100" />
+                  </div>
+                ))}
+              </div>
+            ) : visibleBase.length === 0 && visibleCategories.length === 0 ? (
+              <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-100 text-center">
+                <p className="text-sm text-gray-600">All summary cards are hidden.</p>
+                <div className="mt-3">
+                  <StandardButton variant="secondary" size="sm" onClick={cardPrefs.showAll}>
+                    Show all cards
+                  </StandardButton>
+                </div>
+              </div>
+            ) : (
+              <>
+                {visibleBase.length > 0 && (
+                  <div className={CARD_GRID_CLASS}>{visibleBase.map(renderCard)}</div>
+                )}
+                {visibleCategories.length > 0 && (
+                  <div className={visibleBase.length > 0 ? 'mt-4' : ''}>
+                    <div className="mb-2 flex items-center gap-1">
+                      <h3 className="text-sm font-semibold text-gray-700">Collected by category</h3>
+                      <InfoTooltip
+                        content="Collected, split by category, booking fees included. These cards add up to Collected and overlap the Deposits and Booking Fee cards, so don't add the two together."
+                        size={12}
+                        widthClass="w-72"
+                      />
+                    </div>
+                    <div className={CARD_GRID_CLASS}>{visibleCategories.map(renderCard)}</div>
+                  </div>
+                )}
+              </>
+            )}
             {summary.discount_by_source && (
               <div className="mt-3 bg-white rounded-xl p-3 shadow-sm border border-gray-100">
                 <p className="text-[11px] font-medium text-gray-500 mb-2">Discounts by source</p>
@@ -525,6 +690,15 @@ const AccountingAnalytics: React.FC = () => {
         <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-12 text-center">
           <p className="text-gray-500">No data available for the selected date range.</p>
         </div>
+      )}
+
+      {detailCard && (
+        <CardDetailModal
+          key={detailCard.target.key}
+          target={detailCard.target}
+          scope={detailCard.scope}
+          onClose={closeCardDetail}
+        />
       )}
     </div>
   );
@@ -697,7 +871,7 @@ const CategorySection: React.FC<CategorySectionProps> = ({
         </div>
         <div className="flex items-center gap-4 text-sm text-gray-500">
           <span>{category.summary.quantity_sold} items</span>
-          <span className="font-medium text-gray-900">{formatCurrency(category.summary.grand_total)}</span>
+          <span className="font-medium text-gray-900" title="Collected before booking fees">{formatCurrency(category.summary.grand_total)}</span>
         </div>
       </button>
 
@@ -716,7 +890,7 @@ const CategorySection: React.FC<CategorySectionProps> = ({
                     <th className="text-right py-3 px-2 font-medium text-gray-600">Customer Fees</th>
                     <th className="text-right py-3 px-2 font-medium text-gray-600">Tax Charged</th>
                     <th className="text-right py-3 px-2 font-medium text-gray-600">Total Billed</th>
-                    <th className="text-right py-3 px-2 font-medium text-gray-600">Collected</th>
+                    <th className="text-right py-3 px-2 font-medium text-gray-600">Collected (before booking fee)</th>
                     <th className="text-right py-3 px-2 font-medium text-gray-600">Open Balance</th>
                     <th className="text-right py-3 px-2 font-medium text-gray-600">Authorize Payment</th>
                     <th className="text-right py-3 px-2 font-medium text-gray-600">Gateway Net</th>

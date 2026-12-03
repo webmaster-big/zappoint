@@ -88,14 +88,24 @@ const flushDuration = (): void => {
 
 const PRIVATE_QUERY_KEYS = ['k'];
 
+const withoutPrivateHash = (url: URL): void => {
+  if (!url.hash.includes('=')) return;
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  PRIVATE_QUERY_KEYS.forEach(key => fragment.delete(key));
+  const rest = fragment.toString();
+  url.hash = rest ? `#${rest}` : '';
+};
+
 const withoutPrivateKeys = (raw: string): string => {
   try {
     const url = new URL(raw, window.location.origin);
     PRIVATE_QUERY_KEYS.forEach(key => url.searchParams.delete(key));
+    withoutPrivateHash(url);
     const next = url.searchParams.get('next');
     if (next) {
       const inner = new URL(next, window.location.origin);
       PRIVATE_QUERY_KEYS.forEach(key => inner.searchParams.delete(key));
+      withoutPrivateHash(inner);
       url.searchParams.set('next', `${inner.pathname}${inner.search}${inner.hash}`);
     }
     return /^https?:/i.test(raw) ? url.toString() : `${url.pathname}${url.search}${url.hash}`;

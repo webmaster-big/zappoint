@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Calendar, Clock, Gift, MapPin, PartyPopper } from 'lucide-react';
 import partyOrganizerService, {
+  partyErrorCode,
   partyErrorMessage,
   partyErrorStatus,
   type PartyGuest,
@@ -48,17 +49,44 @@ const storedCustomerToken = (): string | null => {
   }
 };
 
+const LINK_KEY_STORE = 'zapzone_party_link:';
+
+const readLinkKey = (bookingId: string | undefined, search: string, hash: string): string | null => {
+  const fromUrl = new URLSearchParams(search).get('k') || new URLSearchParams(hash.replace(/^#/, '')).get('k');
+  const storeKey = `${LINK_KEY_STORE}${bookingId ?? ''}`;
+  try {
+    if (fromUrl) {
+      sessionStorage.setItem(storeKey, fromUrl);
+      return fromUrl;
+    }
+    return sessionStorage.getItem(storeKey);
+  } catch {
+    return fromUrl;
+  }
+};
+
 const PartyOrganizer = () => {
   const { bookingId } = useParams<{ bookingId: string }>();
-  const [searchParams] = useSearchParams();
   const location = useLocation();
-  const linkKey = searchParams.get('k');
+  const navigate = useNavigate();
+  const linkKey = useMemo(() => readLinkKey(bookingId, location.search, location.hash), [bookingId, location.search, location.hash]);
   const id = Number(bookingId);
   const returnPath = `${location.pathname}${location.search}`;
 
+  useEffect(() => {
+    const query = new URLSearchParams(location.search);
+    const fragment = new URLSearchParams(location.hash.replace(/^#/, ''));
+    if (!query.has('k') && !fragment.has('k')) return;
+    query.delete('k');
+    fragment.delete('k');
+    const search = query.toString();
+    const hash = fragment.toString();
+    navigate({ pathname: location.pathname, search: search ? `?${search}` : '', hash: hash ? `#${hash}` : '' }, { replace: true });
+  }, [location.pathname, location.search, location.hash, navigate]);
+
   const [view, setView] = useState<PartyOrganizerView | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<{ status?: number; message: string } | null>(null);
+  const [loadError, setLoadError] = useState<{ status?: number; code?: string; message: string } | null>(null);
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [rows, setRows] = useState<GuestRow[]>([emptyRow()]);
   const [saving, setSaving] = useState(false);
@@ -80,6 +108,10 @@ const PartyOrganizer = () => {
       setLoading(false);
       return;
     }
+    if (!linkKey && !storedCustomerToken()) {
+      sendToSignIn();
+      return;
+    }
     try {
       setView(await partyOrganizerService.get(id, linkKey));
       setLoadError(null);
@@ -90,6 +122,7 @@ const PartyOrganizer = () => {
       }
       setLoadError({
         status: partyErrorStatus(err),
+        code: partyErrorCode(err),
         message: partyErrorMessage(err, 'We could not load this party. Please try again, or open the link in your booking confirmation email.'),
       });
     } finally {
@@ -232,7 +265,7 @@ const PartyOrganizer = () => {
             {loadError?.message ?? 'We could not load this party. Please try again.'}
           </p>
           <div className="mt-5 flex flex-col sm:flex-row gap-2 justify-center">
-            {loadError?.status === 403 && (
+            {loadError?.status === 403 && loadError.code !== 'PARTY_LINK_INVALID' && (
               <button
                 type="button"
                 onClick={switchAccount}

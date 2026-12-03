@@ -464,7 +464,14 @@ const TicketOrderDetails = () => {
               <div className="space-y-2">
                 {payments.map(p => (
                   <div key={p.id} className="flex flex-wrap items-center gap-3 p-3 bg-gray-50 rounded-lg text-sm">
-                    <span className="font-semibold text-gray-900">{money(p.amount)}</span>
+                    <div className="flex flex-col">
+                      <span className="font-semibold text-gray-900">{money(p.amount)}</span>
+                      {Number(p.booking_fee) > 0 && (
+                        <span className="text-xs text-gray-500">
+                          + {money(Number(p.booking_fee))} booking fee{p.status === 'refunded' || p.status === 'voided' ? ' returned' : ''}
+                        </span>
+                      )}
+                    </div>
                     <span className="text-gray-600 capitalize">{p.method}</span>
                     <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${p.status === 'completed' ? 'bg-green-100 text-green-800' : p.status === 'refunded' || p.status === 'voided' ? 'bg-purple-100 text-purple-800' : 'bg-yellow-100 text-yellow-800'}`}>
                       {p.status}

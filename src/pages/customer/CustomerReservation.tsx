@@ -35,6 +35,7 @@ import { AppliedFeesDisplay } from '../../components/AppliedFeesDisplay';
 import { AppliedDiscountsDisplay } from '../../components/AppliedDiscountsDisplay';
 import { resolvePaymentState } from '../../types/Bookings.types';
 import { cardFromPayments } from '../../utils/cardLabel';
+import { netBookingFee, withBookingFee } from '../../utils/bookingFee';
 import customerBookingWaiverService, { type CustomerBookingWaiver } from '../../services/CustomerBookingWaiverService';
 import { bookingDisplayName, isCustomBooking, oneTimeAddOnsOf } from '../../utils/customBooking';
 
@@ -421,7 +422,7 @@ const CustomerReservations = () => {
                           <div className="flex items-center gap-3 mt-2">
                             <span className="inline-flex items-center gap-1 text-sm font-semibold text-gray-900">
                               <DollarSign size={13} className="text-emerald-500" />
-                              {typeof booking.total_amount === 'string' ? parseFloat(booking.total_amount).toFixed(2) : booking.total_amount.toFixed(2)}
+                              {withBookingFee(Number(booking.total_amount) || 0, netBookingFee(booking.payments)).toFixed(2)}
                             </span>
                             <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${resolvePaymentState(booking).pillClass}`}>
                               {resolvePaymentState(booking).label}
@@ -565,8 +566,8 @@ const CustomerReservations = () => {
                                 <span className="font-mono font-semibold text-gray-800 bg-gray-50 px-2 py-0.5 rounded text-xs">{booking.reference_number}</span>
                               </div>
                               <div className="flex justify-between">
-                                <span className="text-gray-500">Total Amount</span>
-                                <span className="font-semibold text-gray-900">${typeof booking.total_amount === 'string' ? parseFloat(booking.total_amount).toFixed(2) : booking.total_amount.toFixed(2)}</span>
+                                <span className="text-gray-500">{netBookingFee(booking.payments) > 0 ? 'Total Amount (incl. booking fee)' : 'Total Amount'}</span>
+                                <span className="font-semibold text-gray-900">${withBookingFee(Number(booking.total_amount) || 0, netBookingFee(booking.payments)).toFixed(2)}</span>
                               </div>
                               <div className="flex justify-between">
                                 <span className="text-gray-500">Created</span>
@@ -668,7 +669,7 @@ const CustomerReservations = () => {
                   <div className="text-right">
                     <span className="text-xs text-gray-400 font-medium uppercase tracking-wide">Total</span>
                     <div className="text-xl font-bold text-gray-900 mt-0.5">
-                      ${typeof selectedBooking.total_amount === 'string' ? parseFloat(selectedBooking.total_amount).toFixed(2) : selectedBooking.total_amount.toFixed(2)}
+                      ${withBookingFee(Number(selectedBooking.total_amount) || 0, netBookingFee(selectedBooking.payments)).toFixed(2)}
                     </div>
                   </div>
                 </div>
@@ -756,14 +757,29 @@ const CustomerReservations = () => {
                       <span className="text-gray-500">Reference</span>
                       <span className="font-mono font-medium text-gray-800">{selectedBooking.reference_number}</span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Total</span>
-                      <span className="font-semibold text-emerald-600">${typeof selectedBooking.total_amount === 'string' ? parseFloat(selectedBooking.total_amount).toFixed(2) : selectedBooking.total_amount.toFixed(2)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Paid</span>
-                      <span className="font-medium text-gray-800">${typeof selectedBooking.amount_paid === 'string' ? parseFloat(selectedBooking.amount_paid).toFixed(2) : selectedBooking.amount_paid.toFixed(2)}</span>
-                    </div>
+                    {(() => {
+                      const fee = netBookingFee(selectedBooking.payments);
+                      const total = Number(selectedBooking.total_amount) || 0;
+                      const paid = Number(selectedBooking.amount_paid) || 0;
+                      return (
+                        <>
+                          <div className="flex justify-between">
+                            <span className="text-gray-500">{fee > 0 ? 'Total (incl. booking fee)' : 'Total'}</span>
+                            <span className="font-semibold text-emerald-600">${withBookingFee(total, fee).toFixed(2)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-gray-500">{fee > 0 ? 'Paid (incl. booking fee)' : 'Paid'}</span>
+                            <span className="font-medium text-gray-800">${withBookingFee(paid, fee).toFixed(2)}</span>
+                          </div>
+                          {fee > 0 && (
+                            <div className="flex justify-between" data-testid="reservation-booking-fee">
+                              <span className="text-gray-500">Booking fee</span>
+                              <span className="font-medium text-gray-800">${fee.toFixed(2)}</span>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                     {(() => {
                       const paymentState = resolvePaymentState(selectedBooking);
                       return (

@@ -6,6 +6,7 @@ import LogoUploadField from '../../ui/LogoUploadField';
 import { useThemeColor } from '../../../hooks/useThemeColor';
 import { publishLocationLogo } from '../../../hooks/useLocationLogo';
 import { locationService } from '../../../services/LocationService';
+import { getStoredUser } from '../../../utils/storage';
 import type { Location, UpdateLocationData } from '../../../services/LocationService';
 
 interface EditLocationModalProps {
@@ -25,6 +26,13 @@ const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 const REVIEW_URL_RE = /^https?:\/\/\S+\.\S+/i;
 
+const FEE_RE = /^\d{1,2}(\.\d{1,2})?$/;
+
+const feeText = (value: number | string | null | undefined): string => {
+  const parsed = Number(value ?? 0);
+  return Number.isFinite(parsed) ? String(Number(parsed.toFixed(2))) : '0';
+};
+
 const EditLocationModal = ({ isOpen, onClose, location, onUpdated, onLogoChanged, elevated = false }: EditLocationModalProps) => {
   const { themeColor } = useThemeColor();
   const [form, setForm] = useState<UpdateLocationData>({});
@@ -33,7 +41,9 @@ const EditLocationModal = ({ isOpen, onClose, location, onUpdated, onLogoChanged
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [success, setSuccess] = useState(false);
   const [logoPath, setLogoPath] = useState<string | null>(null);
+  const [feeInput, setFeeInput] = useState('0');
   const savedWithoutVisibility = useRef<Location | null>(null);
+  const canSetBookingFee = ['company_admin', 'admin'].includes(getStoredUser()?.role ?? '');
 
   const close = () => {
     const saved = savedWithoutVisibility.current;
@@ -59,6 +69,7 @@ const EditLocationModal = ({ isOpen, onClose, location, onUpdated, onLogoChanged
       show_on_main_page: location.show_on_main_page !== false,
     });
     setLogoPath(location.logo_path ?? null);
+    setFeeInput(feeText(location.booking_fee_percent));
     setError(null);
     setFieldErrors({});
     setSuccess(false);
@@ -119,6 +130,10 @@ const EditLocationModal = ({ isOpen, onClose, location, onUpdated, onLogoChanged
     if (form.review_url?.trim() && !REVIEW_URL_RE.test(form.review_url.trim())) {
       errs.review_url = ['Enter the full review link, starting with https://'];
     }
+    const fee = feeInput.trim() === '' ? '0' : feeInput.trim();
+    if (canSetBookingFee && (!FEE_RE.test(fee) || Number(fee) > 10)) {
+      errs.booking_fee_percent = ['Enter a percentage from 0 to 10, with up to two decimals, for example 3.5.'];
+    }
     if (Object.keys(errs).length > 0) {
       setFieldErrors(errs);
       setError('Please correct the highlighted fields.');
@@ -151,6 +166,10 @@ const EditLocationModal = ({ isOpen, onClose, location, onUpdated, onLogoChanged
       const showOnMainPage = form.show_on_main_page !== false;
       if (showOnMainPage !== (location.show_on_main_page !== false)) {
         payload.show_on_main_page = showOnMainPage;
+      }
+      const fee = Number(feeInput.trim() === '' ? '0' : feeInput.trim());
+      if (canSetBookingFee && feeText(fee) !== feeText(location.booking_fee_percent)) {
+        payload.booking_fee_percent = fee;
       }
 
       const res = await locationService.updateLocation(location.id, payload);
@@ -354,6 +373,36 @@ const EditLocationModal = ({ isOpen, onClose, location, onUpdated, onLogoChanged
               <p className="text-xs text-red-600 mt-1">{fieldErrors.review_url[0]}</p>
             )}
           </div>
+
+          {canSetBookingFee && (
+            <div>
+              <label htmlFor="booking-fee-percent" className="block text-sm font-medium text-gray-700 mb-1">Booking fee (%)</label>
+              <div className="flex items-center">
+                <input
+                  id="booking-fee-percent"
+                  type="text"
+                  inputMode="decimal"
+                  value={feeInput}
+                  onChange={(e) => setFeeInput(e.target.value.replace(/[^\d.]/g, ''))}
+                  disabled={submitting}
+                  placeholder="0"
+                  className={`w-28 px-3 py-2 border ${fieldErrors.booking_fee_percent ? 'border-red-400' : 'border-gray-300'} rounded-l-lg focus:ring-2 focus:ring-${themeColor}-500 focus:border-${themeColor}-500 disabled:bg-gray-100`}
+                />
+                <span className="px-3 py-2 text-sm text-gray-500 bg-gray-50 border border-l-0 border-gray-300 rounded-r-lg">%</span>
+              </div>
+              <p className="text-xs text-gray-500 mt-1">
+                Added on top of card payments guests make on the booking site at this location: deposits, full payments and balances
+                paid online. Payments taken at the desk never include it. Set 0 to turn it off.
+              </p>
+              <p className="text-xs text-amber-700 mt-1">
+                Card networks count a fee charged only on card payments as a surcharge, which has its own rules (for example a 3% cap on
+                Visa, no surcharge on debit cards, and limits in some states). Check with your card processor before turning it on.
+              </p>
+              {fieldErrors.booking_fee_percent && (
+                <p className="text-xs text-red-600 mt-1">{fieldErrors.booking_fee_percent[0]}</p>
+              )}
+            </div>
+          )}
 
           {/* Storefront URL + map pin */}
           <div className="pt-3 border-t border-gray-100 space-y-3">

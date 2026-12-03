@@ -9,7 +9,8 @@ export interface SmsNotification {
   name: string;
   description: string | null;
   trigger_type: string;
-  entity_type: 'package' | 'attraction' | 'event' | 'all';
+  entity_type: 'package' | 'attraction' | 'event' | 'waiver' | 'all';
+  location?: { id: number; name: string } | null;
   entity_ids: number[] | null;
   body: string | null;
   default_body: string | null;
@@ -32,6 +33,15 @@ export interface SmsOptions {
   entity_types: Record<string, string>;
   recipient_types: Record<string, string>;
   sms_configured: boolean;
+  locations?: { id: number; name: string }[];
+}
+
+export interface SmsPreview {
+  message: string;
+  characters: number;
+  segments: number;
+  unicode: boolean;
+  problems: string[];
 }
 
 const api = axios.create({
@@ -89,6 +99,21 @@ export const sendTestSms = async (id: number, phone: string) => {
 
 export const seedSmsDefaults = async () => {
   const res = await api.post(`${BASE}/seed-defaults`);
+  return res.data as { success: boolean; message: string };
+};
+
+export const previewSms = async (triggerType: string, body: string) => {
+  const res = await api.post(`${BASE}/preview`, { trigger_type: triggerType, body });
+  return res.data as { success: boolean; data: SmsPreview };
+};
+
+export const createSmsLocationVersion = async (id: number, locationId: number) => {
+  const res = await api.post(`${BASE}/${id}/location-versions`, { location_id: locationId });
+  return res.data as { success: boolean; data: SmsNotification };
+};
+
+export const deleteSmsNotification = async (id: number) => {
+  const res = await api.delete(`${BASE}/${id}`);
   return res.data as { success: boolean; message: string };
 };
 

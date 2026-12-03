@@ -8,6 +8,7 @@ export interface PaymentsPagePayment {
   customer_id?: number;
   location_id: number;
   amount: number;
+  booking_fee?: number;
   currency: string;
   method: 'card' | 'cash' | 'authorize.net' | 'in-store';
   status: 'pending' | 'completed' | 'failed' | 'refunded' | 'voided';

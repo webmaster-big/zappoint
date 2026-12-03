@@ -2,10 +2,11 @@ import { useState, useEffect } from 'react';
 import { X, RotateCcw, DollarSign, AlertTriangle, Eye, EyeOff } from 'lucide-react';
 import { useThemeColor } from '../../../hooks/useThemeColor';
 import StandardButton from '../../ui/StandardButton';
-import { refundPayment } from '../../../services/PaymentService';
+import { getPayments, refundPayment } from '../../../services/PaymentService';
 import type { RefundResponse, RefundVoidedInsteadResponse, RefundErrorData } from '../../../types/Payment.types';
 import type { PaymentsPagePayment } from '../../../types/Payments.types';
 import { paymentReference } from '../../../utils/paymentReference';
+import { bookingFeeRefundShare, withBookingFee } from '../../../utils/bookingFee';
 
 interface RefundModalProps {
   payment: PaymentsPagePayment | null;
@@ -33,6 +34,8 @@ const RefundModal: React.FC<RefundModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [maxRefundable, setMaxRefundable] = useState<number>(0);
   const [showNotes, setShowNotes] = useState(false);
+  const [alreadyRefunded, setAlreadyRefunded] = useState(0);
+  const [feeAlreadyRefunded, setFeeAlreadyRefunded] = useState<number | null>(null);
 
   useEffect(() => {
     if (payment && open) {
@@ -43,7 +46,34 @@ const RefundModal: React.FC<RefundModalProps> = ({
       setNotes('');
       setError(null);
       setShowNotes(false);
+      setAlreadyRefunded(0);
+      setFeeAlreadyRefunded(null);
     }
+  }, [payment, open]);
+
+  useEffect(() => {
+    if (!payment || !open || !((payment.booking_fee ?? 0) > 0) || !payment.payable_id || !payment.payable_type) return;
+    let cancelled = false;
+    getPayments({ payable_id: payment.payable_id, payable_type: payment.payable_type, per_page: 100 })
+      .then((response) => {
+        if (cancelled) return;
+        const refunds = (response.data?.payments ?? []).filter((row) =>
+          row.status === 'refunded'
+          && (Number(row.reverses_payment_id) === payment.id || (row.notes ?? '').startsWith(`Refund from Payment #${payment.id} `)));
+        const refunded = refunds.reduce((sum, row) => withBookingFee(sum, Number(row.amount) || 0), 0);
+        const feeRefunded = refunds.reduce((sum, row) => withBookingFee(sum, Number(row.booking_fee) || 0), 0);
+        const left = Math.max(0, Math.round((payment.amount - refunded) * 100) / 100);
+        setAlreadyRefunded(refunded);
+        setFeeAlreadyRefunded(feeRefunded);
+        if (refunded > 0) {
+          setMaxRefundable(left);
+          setAmount(left.toFixed(2));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, [payment, open]);
 
   useEffect(() => {
@@ -61,6 +91,15 @@ const RefundModal: React.FC<RefundModalProps> = ({
   const isFullRefund = refundAmount >= paymentAmount;
   const isPartialRefund = refundAmount > 0 && refundAmount < paymentAmount;
   const remainingAfterRefund = paymentAmount - refundAmount;
+  const bookingFee = payment.booking_fee ?? 0;
+  const bookingFeeReturned = bookingFeeRefundShare(
+    paymentAmount,
+    bookingFee,
+    refundAmount,
+    alreadyRefunded,
+    feeAlreadyRefunded ?? bookingFeeRefundShare(paymentAmount, bookingFee, alreadyRefunded),
+  );
+  const cardRefundTotal = bookingFeeReturned > 0 ? withBookingFee(refundAmount, bookingFeeReturned) : refundAmount;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -88,9 +127,11 @@ const RefundModal: React.FC<RefundModalProps> = ({
 
       if ('was_void_fallback' in response) {
         const voidedAmount = Number(response.void_amount ?? payment.amount);
+        const voidedFee = Number(response.booking_fee_voided ?? bookingFee) || 0;
+        const voidedTotal = voidedFee > 0 ? withBookingFee(voidedAmount, voidedFee) : voidedAmount;
         const cancelledLabel = payment.payable_type === 'booking' ? 'booking' : 'purchase';
         onToast(
-          `This payment had not settled yet, so it was voided instead of refunded. The full $${voidedAmount.toFixed(2)} goes back to the card${response.payable_cancelled ? ` and the ${cancelledLabel} was cancelled` : ''}.`,
+          `This payment had not settled yet, so it was voided instead of refunded. The full $${voidedTotal.toFixed(2)}${voidedFee > 0 ? ` (including the $${voidedFee.toFixed(2)} booking fee)` : ''} goes back to the card${response.payable_cancelled ? ` and the ${cancelledLabel} was cancelled` : ''}.`,
           'success'
         );
         onVoidedInstead(response);
@@ -98,8 +139,10 @@ const RefundModal: React.FC<RefundModalProps> = ({
         return;
       }
 
+      const feeRefunded = Number(response.booking_fee_refunded ?? bookingFeeReturned) || 0;
+      const cardRefunded = Number(response.card_refund_amount) || (feeRefunded > 0 ? withBookingFee(refundAmount, feeRefunded) : refundAmount);
       onToast(
-        `Refund of $${refundAmount.toFixed(2)} processed successfully. Refund Payment #${response.data.refund_payment.id}`,
+        `Refund of $${cardRefunded.toFixed(2)}${feeRefunded > 0 ? ` (including a $${feeRefunded.toFixed(2)} booking fee)` : ''} processed successfully. Refund Payment #${response.data.refund_payment.id}`,
         'success'
       );
 
@@ -111,10 +154,12 @@ const RefundModal: React.FC<RefundModalProps> = ({
 
       if (errorData?.data?.max_refundable !== undefined) {
         const refundErrorData = errorData.data as RefundErrorData;
+        const previouslyRefunded = Number(refundErrorData.total_already_refunded) || 0;
         setMaxRefundable(refundErrorData.max_refundable);
         setAmount(refundErrorData.max_refundable.toFixed(2));
+        setAlreadyRefunded(previouslyRefunded);
         setError(
-          `${errorData.message}. Previously refunded: $${refundErrorData.total_already_refunded.toFixed(2)}`
+          `${errorData.message}. Previously refunded: $${previouslyRefunded.toFixed(2)}`
         );
       } else if (errorData?.error_code === '54') {
         setError('Transaction not yet settled (24-48hrs). Try voiding it instead.');
@@ -221,6 +266,12 @@ const RefundModal: React.FC<RefundModalProps> = ({
                 />
               </div>
 
+              {bookingFee > 0 && (
+                <p className="text-xs text-gray-500">
+                  Enter the amount before the booking fee. The card was charged ${withBookingFee(paymentAmount, bookingFee).toFixed(2)} (${paymentAmount.toFixed(2)} + ${bookingFee.toFixed(2)} booking fee), and the matching share of the fee goes back with the refund.
+                </p>
+              )}
+
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -274,6 +325,24 @@ const RefundModal: React.FC<RefundModalProps> = ({
                     <span>Remaining on original:</span>
                     <span>${remainingAfterRefund.toFixed(2)}</span>
                   </div>
+                </div>
+              </div>
+            )}
+
+            {bookingFee > 0 && refundAmount > 0 && (
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 space-y-1 text-sm text-gray-700">
+                <div className="flex justify-between">
+                  <span>Refund amount:</span>
+                  <span>${refundAmount.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Booking fee returned:</span>
+                  <span>${bookingFeeReturned.toFixed(2)}</span>
+                </div>
+                <hr className="border-gray-200" />
+                <div className="flex justify-between font-semibold text-gray-900">
+                  <span>Total back to the card:</span>
+                  <span>${cardRefundTotal.toFixed(2)}</span>
                 </div>
               </div>
             )}
@@ -334,7 +403,7 @@ const RefundModal: React.FC<RefundModalProps> = ({
               loading={loading}
               icon={RotateCcw}
             >
-              {loading ? 'Processing...' : `Refund $${refundAmount.toFixed(2)}`}
+              {loading ? 'Processing...' : `Refund $${cardRefundTotal.toFixed(2)}`}
             </StandardButton>
           </div>
         </form>

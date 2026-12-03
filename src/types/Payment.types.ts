@@ -50,6 +50,7 @@ export interface PaymentChargeRequest {
   payable_type?: PaymentPayableType; // 'booking' | 'attraction_purchase'
   send_email?: boolean; // Whether to send confirmation email after successful charge
   qr_code?: string; // base64 data URI of QR code to include in email
+  booking_fee?: number;
 }
 
 export interface LinkPayableRequest {
@@ -72,6 +73,8 @@ export interface LinkPayableResponse {
 export interface PaymentChargeResponse {
   success: boolean;
   message: string;
+  booking_fee?: number;
+  charged_amount?: number;
   transaction_id?: string;
   auth_code?: string;
   payment?: Payment;
@@ -158,6 +161,8 @@ export interface Payment {
   customer_id?: number;
   location_id: number;
   amount: number;
+  booking_fee?: number | string | null;
+  reverses_payment_id?: number | null;
   currency: string;
   method: PaymentMethod;
   status: PaymentStatus;
@@ -249,6 +254,8 @@ export interface RefundResponse {
   };
   refund_transaction_id: string;
   refund_amount: number;
+  booking_fee_refunded?: number;
+  card_refund_amount?: number;
   total_refunded: number;
   remaining_balance: number;
   is_full_refund: boolean;
@@ -264,6 +271,7 @@ export interface VoidResponse {
     void_payment: Payment;
   };
   void_amount: number;
+  booking_fee_voided?: number;
   payable_cancelled: boolean;
   payable: PaymentBooking | PaymentAttractionPurchase | PaymentEventPurchase | null;
 }

@@ -7,6 +7,9 @@ import type {
   SummaryTrendParams,
   ExportParams,
   ReceiptsGroupBy,
+  CardDetailParams,
+  CardDetailResponse,
+  CardPreferencesResponse,
 } from '../types/AccountingAnalytics.types';
 
 const api = axios.create({
@@ -30,41 +33,68 @@ api.interceptors.request.use(
   }
 );
 
+const buildReportQuery = (params: AccountingReportParams): URLSearchParams => {
+  const queryParams = new URLSearchParams();
+
+  queryParams.append('location_id', params.location_id === null ? 'all' : params.location_id.toString());
+  queryParams.append('start_date', params.start_date);
+
+  if (params.end_date) {
+    queryParams.append('end_date', params.end_date);
+  }
+  if (params.compare_start_date) {
+    queryParams.append('compare_start_date', params.compare_start_date);
+  }
+  if (params.compare_end_date) {
+    queryParams.append('compare_end_date', params.compare_end_date);
+  }
+  if (params.view_mode) {
+    queryParams.append('view_mode', params.view_mode);
+  }
+  if (params.payment_status) {
+    queryParams.append('payment_status', params.payment_status);
+  }
+  if (params.include_addons_breakdown !== undefined) {
+    queryParams.append('include_addons_breakdown', params.include_addons_breakdown.toString());
+  }
+  if (params.category_filter) {
+    queryParams.append('category_filter', params.category_filter);
+  }
+  if (params.receipts_group_by) {
+    queryParams.append('receipts_group_by', params.receipts_group_by);
+  }
+
+  return queryParams;
+};
+
 export const accountingAnalyticsService = {
   async getReport(params: AccountingReportParams): Promise<AccountingReportResponse> {
-    const queryParams = new URLSearchParams();
-    
-    queryParams.append('location_id', params.location_id === null ? 'all' : params.location_id.toString());
-    queryParams.append('start_date', params.start_date);
-    
-    if (params.end_date) {
-      queryParams.append('end_date', params.end_date);
-    }
-    if (params.compare_start_date) {
-      queryParams.append('compare_start_date', params.compare_start_date);
-    }
-    if (params.compare_end_date) {
-      queryParams.append('compare_end_date', params.compare_end_date);
-    }
-    if (params.view_mode) {
-      queryParams.append('view_mode', params.view_mode);
-    }
-    if (params.payment_status) {
-      queryParams.append('payment_status', params.payment_status);
-    }
-    if (params.include_addons_breakdown !== undefined) {
-      queryParams.append('include_addons_breakdown', params.include_addons_breakdown.toString());
-    }
-    if (params.category_filter) {
-      queryParams.append('category_filter', params.category_filter);
-    }
-    if (params.receipts_group_by) {
-      queryParams.append('receipts_group_by', params.receipts_group_by);
-    }
-    
+    const queryParams = buildReportQuery(params);
+
     const response = await api.get<AccountingReportResponse>(
       `/accounting-analytics/report?${queryParams.toString()}`
     );
+    return response.data;
+  },
+
+  async getCardDetail(params: CardDetailParams): Promise<CardDetailResponse> {
+    const { card, ...scope } = params;
+    const queryParams = buildReportQuery(scope);
+    queryParams.append('card', card);
+
+    const response = await api.get<CardDetailResponse>(
+      `/accounting-analytics/card-detail?${queryParams.toString()}`
+    );
+    return response.data;
+  },
+
+  async getCardPreferences(): Promise<CardPreferencesResponse> {
+    const response = await api.get<CardPreferencesResponse>('/accounting-analytics/card-preferences');
+    return response.data;
+  },
+
+  async saveCardPreferences(hidden: string[]): Promise<CardPreferencesResponse> {
+    const response = await api.put<CardPreferencesResponse>('/accounting-analytics/card-preferences', { hidden });
     return response.data;
   },
 

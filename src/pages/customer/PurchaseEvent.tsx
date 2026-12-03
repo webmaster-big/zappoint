@@ -75,6 +75,9 @@ import { useStorefrontBrand } from '../../hooks/useStorefrontBrand';
 import LocationUnavailable from '../../components/customer/LocationUnavailable';
 import StaffPreviewBanner from '../../components/customer/StaffPreviewBanner';
 import { hasStaffSession } from '../../utils/staffSession';
+import BookingFeeRow from '../../components/payments/BookingFeeRow';
+import { useBookingFeeRate } from '../../hooks/useBookingFeeRate';
+import { bookingFeeFor, bookingFeePercentLabel, isBookingFeeChanged, withBookingFee } from '../../utils/bookingFee';
 
 const countries: { code: string; name: string }[] = [
   { code: 'US', name: 'United States' },
@@ -246,6 +249,7 @@ const PurchaseEvent = () => {
   const [orderQuote, setOrderQuote] = useState<OrderQuote | null>(null);
   const [placedOrder, setPlacedOrder] = useState<PlacedOrder | null>(null);
   const [existingPurchase, setExistingPurchase] = useState<{ date: string; time: string; quantity: number; paid: number } | null>(null);
+  const [paidBookingFee, setPaidBookingFee] = useState(0);
   const [orderQrImage, setOrderQrImage] = useState<string | null>(null);
   const [orderPrefilled, setOrderPrefilled] = useState(false);
 
@@ -679,6 +683,15 @@ const PurchaseEvent = () => {
     : singleDueEstimate;
   const cardEntryRequired = displayDue > 0;
   const { locations: storefrontLocations } = useStorefrontLocations();
+  const { rate: bookingFeeRate, loading: bookingFeeLoading, refresh: refreshBookingFeeRate } = useBookingFeeRate(orderMode ? (orderQuote?.location_id || checkoutLocationId) : checkoutLocationId);
+  const bookingFeePercent = bookingFeeRate?.percent ?? 0;
+  const singleBookingFee = bookingFeeFor(bookingFeeRate, singleDueEstimate, singleDueEstimate, feeBreakdown?.fees);
+  const sidebarBookingFee = placedOrder ? 0 : singleBookingFee;
+  const orderBookingFee = orderQuote
+    ? bookingFeeFor(bookingFeeRate, displayDue, Number(orderQuote.total_amount), orderQuote.lines.flatMap(line => line.applied_fees ?? []))
+    : 0;
+  const bookingFeeNow = orderMode ? orderBookingFee : singleBookingFee;
+  const payNowTotal = withBookingFee(displayDue, bookingFeeNow);
   const callToBookVenue = checkoutLocationId ? findLocationById(storefrontLocations, checkoutLocationId) : undefined;
   const eventCallToBook = Boolean(event) && eventIsCallToBook(event);
 
@@ -922,6 +935,7 @@ const PurchaseEvent = () => {
         } catch (createErr) {
           if (createErr instanceof OrderAlreadyPlacedError) {
             setPlacedOrder(createErr.order);
+            setPaidBookingFee(createErr.bookingFee);
             checkoutKeyRef.current = newCheckoutKey();
             const stillInCart = removeOrderedItems(cart, createErr.order);
             setToast({ message: stillInCart > 0 ? `${createErr.message} The other items in your cart still need checking out.` : createErr.message, type: 'success' });
@@ -954,16 +968,26 @@ const PurchaseEvent = () => {
           return;
         }
 
+        const orderChargeBookingFee = bookingFeeFor(
+          bookingFeeRate,
+          Number(order.total_amount),
+          Number(order.total_amount),
+          (order.lines ?? []).flatMap(line => line.applied_fees ?? []),
+          Number(order.amount_paid) || 0,
+        );
+
         if (!cardComplete && !processorPays) {
           await ticketOrderService.rollback(order.id).catch(() => void 0);
-          throw new Error(`This order still owes $${Number(order.total_amount).toFixed(2)}. Please enter your card details and try again.`);
+          throw new Error(`This order still owes $${withBookingFee(Number(order.total_amount), orderChargeBookingFee).toFixed(2)}${orderChargeBookingFee > 0 ? ` (including a $${orderChargeBookingFee.toFixed(2)} booking fee)` : ''}. Please enter your card details and try again.`);
         }
+
 
         let orderPayment;
         try {
           orderPayment = await cardFormRef.current!.charge({
               location_id: event!.location_id,
               amount: order.total_amount,
+              booking_fee: orderChargeBookingFee,
               order_id: order.reference_number.slice(0, 20),
               description: `ZapZone order ${order.reference_number}`,
               customer_id: selectedCustomerId || customerData?.id || undefined,
@@ -986,6 +1010,7 @@ const PurchaseEvent = () => {
         }
 
         setPlacedOrder(await ticketOrderService.get(order.id).catch(() => ({ ...order, amount_paid: order.total_amount, remaining_balance: 0, status: 'confirmed' })));
+        setPaidBookingFee(Number(orderPayment.booking_fee ?? orderChargeBookingFee) || 0);
         checkoutKeyRef.current = newCheckoutKey();
         cart.clear();
         setPurchaseComplete(true);
@@ -1048,7 +1073,7 @@ const PurchaseEvent = () => {
           checkout_key: checkoutKeyRef.current,
         });
       } catch (createErr) {
-        const refusal = (createErr as { response?: { status?: number; data?: { code?: string; message?: string; data?: { purchase_date?: string | null; purchase_time?: string | null; quantity?: number; amount_paid?: number } } } })?.response;
+        const refusal = (createErr as { response?: { status?: number; data?: { code?: string; message?: string; booking_fee?: number; data?: { purchase_date?: string | null; purchase_time?: string | null; quantity?: number; amount_paid?: number } } } })?.response;
         if (refusal?.status === 409 && refusal.data?.code === 'ALREADY_PURCHASED') {
           const earlier = refusal.data.data;
           if (earlier) {
@@ -1059,6 +1084,7 @@ const PurchaseEvent = () => {
               paid: Number(earlier.amount_paid ?? 0),
             });
           }
+          setPaidBookingFee(Number(refusal.data.booking_fee ?? 0) || 0);
           setToast({ message: refusal.data.message || 'This purchase already went through, so your card was not charged again.', type: 'success' });
           checkoutKeyRef.current = newCheckoutKey();
           setPurchaseComplete(true);
@@ -1093,16 +1119,25 @@ const PurchaseEvent = () => {
         throw new Error('The price of this order changed while you were checking out. Nothing was charged — please try again.');
       }
 
+      const chargeBookingFee = bookingFeeFor(
+        bookingFeeRate,
+        serverDue,
+        serverTotal,
+        Array.isArray(createdPurchase.applied_fees) ? createdPurchase.applied_fees : [],
+        serverPaid,
+      );
+
       if (!cardComplete && !processorPays) {
         try {
           await eventPurchaseService.forceDeletePurchase(createdPurchase.id);
         } catch { void 0; }
-        throw new Error(`This order still owes $${serverDue.toFixed(2)}. Please enter your card details and try again.`);
+        throw new Error(`This order still owes $${withBookingFee(serverDue, chargeBookingFee).toFixed(2)}${chargeBookingFee > 0 ? ` (including a $${chargeBookingFee.toFixed(2)} booking fee)` : ''}. Please enter your card details and try again.`);
       }
 
       const paymentData = {
         location_id: event!.location_id,
         amount: serverDue,
+        booking_fee: chargeBookingFee,
         order_id: `E${event!.id}-${Date.now().toString().slice(-8)}`,
         description: `Event Purchase: ${event!.name}`,
         customer_id: selectedCustomerId || customerData?.id || undefined,
@@ -1147,10 +1182,14 @@ const PurchaseEvent = () => {
       localStorage.setItem('_lastEventPurchaseKey', dedupFingerprint);
       localStorage.setItem('_lastEventPurchaseTime', Date.now().toString());
 
+      setPaidBookingFee(Number(paymentResponse.booking_fee ?? chargeBookingFee) || 0);
       setPurchaseComplete(true);
       if (!staffSession) celebrate();
       setCurrentStep(4);
     } catch (err: unknown) {
+      if (isBookingFeeChanged(err)) {
+        void refreshBookingFeeRate();
+      }
       const errorMsg = getPaymentErrorMessage(err);
       setPaymentError(errorMsg);
       setToast({ message: errorMsg, type: 'error' });
@@ -1262,10 +1301,11 @@ const PurchaseEvent = () => {
                   {orderQuote && orderQuote.fee_total > 0 && (
                     <div className="flex items-center justify-between"><span className="text-gray-500">Fees</span><span className="tabular-nums text-gray-900">${orderQuote.fee_total.toFixed(2)}</span></div>
                   )}
+                  <BookingFeeRow fee={bookingFeeNow} percent={bookingFeePercent} />
                   <div className="flex items-center justify-between pt-1">
                     <span className="font-bold text-gray-900">Order total</span>
                     <span className="font-extrabold text-gray-900 tabular-nums">
-                      {orderQuote ? `$${displayDue.toFixed(2)}` : 'pricing…'}
+                      {orderQuote ? `$${payNowTotal.toFixed(2)}` : 'pricing…'}
                     </span>
                   </div>
                 </div>
@@ -1538,10 +1578,11 @@ const PurchaseEvent = () => {
                           </div>
                         );
                       })}
+                      <BookingFeeRow fee={bookingFeeNow} percent={bookingFeePercent} className="px-1" />
                       <div className="flex flex-wrap items-center justify-between gap-2 text-sm px-1">
                         <button type="button" onClick={() => navigate('/cart')} className="font-semibold text-blue-800 hover:text-blue-900">Edit cart — change dates &amp; times</button>
                         <span className="font-bold text-gray-900">
-                          Order total: <span className="tabular-nums">{orderQuote ? `$${displayDue.toFixed(2)}` : 'pricing…'}</span>
+                          Order total: <span className="tabular-nums">{orderQuote ? `$${payNowTotal.toFixed(2)}` : 'pricing…'}</span>
                         </span>
                       </div>
                     </div>
@@ -1908,9 +1949,10 @@ const PurchaseEvent = () => {
                         {orderQuote && orderQuote.fee_total > 0 && (
                           <div className="flex items-center justify-between"><span className="text-gray-600">Fees</span><span className="tabular-nums text-gray-900">${orderQuote.fee_total.toFixed(2)}</span></div>
                         )}
+                        <BookingFeeRow fee={bookingFeeNow} percent={bookingFeePercent} />
                         <div className="flex items-center justify-between pt-1">
                           <span className="font-bold text-gray-900">Order total ({orderQuote?.ticket_count ?? '…'} tickets)</span>
-                          <span className="font-extrabold text-gray-900 tabular-nums">{orderQuote ? `$${orderQuote.total_amount.toFixed(2)}` : 'pricing…'}</span>
+                          <span className="font-extrabold text-gray-900 tabular-nums">{orderQuote ? `$${withBookingFee(orderQuote.total_amount, bookingFeeNow).toFixed(2)}` : 'pricing…'}</span>
                         </div>
                       </div>
                     </div>
@@ -2016,7 +2058,7 @@ const PurchaseEvent = () => {
                     <button
                       type="button"
                       onClick={handlePurchase}
-                      disabled={purchaseComplete || submitting || isProcessingPayment || (!orderMode && (specialChecking || specialCheckFailed)) || (cardEntryRequired && !cardComplete) || firstMissingRequired(customFields, customFieldAnswers) !== null}
+                      disabled={purchaseComplete || submitting || isProcessingPayment || bookingFeeLoading || (!orderMode && (specialChecking || specialCheckFailed)) || (cardEntryRequired && !cardComplete) || firstMissingRequired(customFields, customFieldAnswers) !== null}
                       className="py-2.5 md:py-3 px-3 md:px-6 rounded-lg bg-blue-800 text-white font-medium hover:bg-blue-900 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center text-xs md:text-base shadow-sm hover:shadow-md"
                     >
                       {isProcessingPayment ? (
@@ -2032,7 +2074,7 @@ const PurchaseEvent = () => {
                           {submitting ? (
                             <><span className="hidden sm:inline">Processing…</span><span className="sm:hidden">Wait…</span></>
                           ) : (
-                            <><span className="hidden sm:inline">{displayDue > 0 ? `Pay $${displayDue.toFixed(2)}` : 'Complete Purchase'}</span><span className="sm:hidden">{displayDue > 0 ? `$${displayDue.toFixed(2)}` : 'Complete'}</span></>
+                            <><span className="hidden sm:inline">{displayDue > 0 ? `Pay $${payNowTotal.toFixed(2)}` : 'Complete Purchase'}</span><span className="sm:hidden">{displayDue > 0 ? `$${payNowTotal.toFixed(2)}` : 'Complete'}</span></>
                           )}
                         </>
                       )}
@@ -2078,6 +2120,12 @@ const PurchaseEvent = () => {
                         <span className="font-bold text-gray-900">Order total</span>
                         <span className="font-extrabold text-gray-900 tabular-nums">${placedOrder.total_amount.toFixed(2)}</span>
                       </div>
+                      {paidBookingFee > 0 && (
+                        <div className="flex items-center justify-between px-4 py-2.5 text-sm">
+                          <span className="text-gray-600">Booking fee</span>
+                          <span className="font-semibold text-gray-900 tabular-nums">${paidBookingFee.toFixed(2)}</span>
+                        </div>
+                      )}
                       {placedOrder.amount_paid < placedOrder.total_amount ? (
                         <div className="flex items-center justify-between px-4 py-2.5 bg-amber-50 text-sm">
                           <span className="font-bold text-amber-800">Due at the venue</span>
@@ -2086,7 +2134,7 @@ const PurchaseEvent = () => {
                       ) : (
                         <div className="flex items-center justify-between px-4 py-2.5 bg-emerald-50 text-sm">
                           <span className="font-bold text-emerald-800">Paid in full</span>
-                          <span className="font-extrabold text-emerald-800 tabular-nums">${placedOrder.amount_paid.toFixed(2)}</span>
+                          <span className="font-extrabold text-emerald-800 tabular-nums">${withBookingFee(placedOrder.amount_paid, paidBookingFee).toFixed(2)}</span>
                         </div>
                       )}
                     </div>
@@ -2116,15 +2164,18 @@ const PurchaseEvent = () => {
                       <div className="flex justify-between"><span className="text-gray-600">Time:</span><span className="font-medium text-gray-900">{formatTime(existingPurchase?.time ?? selectedTime)}</span></div>
                       <div className="flex justify-between"><span className="text-gray-600">Tickets:</span><span className="font-medium text-gray-900">{existingPurchase?.quantity ?? quantity}</span></div>
                       <div className="flex justify-between"><span className="text-gray-600">Payment Method:</span><span className="font-medium text-gray-900">{placedOrder && placedOrder.payment_method !== 'authorize.net' ? 'Pay on arrival' : 'Credit/Debit Card'}</span></div>
-                      {orderMode && placedOrder ? (
+                      {paidBookingFee > 0 && (
+                        <div className="flex justify-between" data-testid="confirmation-booking-fee"><span className="text-gray-600">Booking Fee:</span><span className="font-medium text-gray-900">${paidBookingFee.toFixed(2)}</span></div>
+                      )}
+                      {placedOrder ? (
                         <>
-                          <div className="pt-3 mt-3 flex justify-between"><span className="text-gray-900 font-semibold">Total Paid:</span><span className="text-lg font-bold text-emerald-600">${placedOrder.amount_paid.toFixed(2)}</span></div>
+                          <div className="pt-3 mt-3 flex justify-between"><span className="text-gray-900 font-semibold">Total Paid:</span><span className="text-lg font-bold text-emerald-600">${withBookingFee(placedOrder.amount_paid, paidBookingFee).toFixed(2)}</span></div>
                           {placedOrder.amount_paid < placedOrder.total_amount && (
                             <div className="flex justify-between"><span className="text-gray-900 font-semibold">Due at the venue:</span><span className="text-lg font-bold text-amber-600">${(placedOrder.total_amount - placedOrder.amount_paid).toFixed(2)}</span></div>
                           )}
                         </>
                       ) : (
-                        <div className="pt-3 mt-3 flex justify-between"><span className="text-gray-900 font-semibold">Total Paid:</span><span className="text-lg font-bold text-emerald-600">${(existingPurchase ? existingPurchase.paid : totalAmount).toFixed(2)}</span></div>
+                        <div className="pt-3 mt-3 flex justify-between"><span className="text-gray-900 font-semibold">Total Paid:</span><span className="text-lg font-bold text-emerald-600">${withBookingFee(existingPurchase ? existingPurchase.paid : totalAmount, paidBookingFee).toFixed(2)}</span></div>
                       )}
                     </div>
                   </div>
@@ -2202,12 +2253,13 @@ const PurchaseEvent = () => {
                       {orderQuote && orderQuote.fee_total > 0 && (
                         <div className="flex justify-between"><span className="text-gray-500">Fees</span><span className="tabular-nums text-gray-900">${orderQuote.fee_total.toFixed(2)}</span></div>
                       )}
+                      <BookingFeeRow fee={bookingFeeNow} percent={bookingFeePercent} />
                     </div>
                     <div className="bg-gradient-to-r from-blue-800 to-blue-900 rounded-xl p-3.5 mt-4">
                       <div className="flex justify-between items-center">
                         <span className="font-bold text-white text-sm">Order total</span>
                         <span className="text-xl md:text-2xl font-extrabold text-white">
-                          {orderQuote ? `$${orderQuote.total_amount.toFixed(2)}` : '…'}
+                          {orderQuote ? `$${withBookingFee(orderQuote.total_amount, bookingFeeNow).toFixed(2)}` : '…'}
                         </span>
                       </div>
                     </div>
@@ -2378,10 +2430,11 @@ const PurchaseEvent = () => {
                       )}
                     </div>
                   )}
+                  <BookingFeeRow fee={sidebarBookingFee} percent={bookingFeePercent} className="mt-3" />
                   <div className="bg-gradient-to-r from-blue-800 to-blue-900 rounded-xl p-3.5 mt-4">
                     <div className="flex justify-between items-center">
                       <span className="font-bold text-white text-sm">Total</span>
-                      <span className="text-xl md:text-2xl font-extrabold text-white">${singleDueEstimate.toFixed(2)}</span>
+                      <span className="text-xl md:text-2xl font-extrabold text-white">${withBookingFee(singleDueEstimate, sidebarBookingFee).toFixed(2)}</span>
                     </div>
                   </div>
                 </div>
@@ -2457,7 +2510,7 @@ const PurchaseEvent = () => {
                   amount: item.unitPrice * item.quantity,
                   addOns: (item.addOns ?? []).map(a => ({ name: a.name, quantity: a.quantity })),
                 })) : []}
-                total={orderMode ? (orderQuote?.total_amount ?? null) : null}
+                total={orderMode ? (orderQuote ? withBookingFee(orderQuote.total_amount, bookingFeeNow) : null) : null}
               />
 
                   <div className="flex justify-between items-center"><span className="text-xs text-gray-500">Quantity</span><span className="font-medium text-sm">{quantity}</span></div>
@@ -2548,11 +2601,26 @@ const PurchaseEvent = () => {
                     )}
                   </div>
                 )}
+                {!orderMode && <BookingFeeRow fee={sidebarBookingFee} percent={bookingFeePercent} className="mt-3" />}
                 <div className="bg-gradient-to-r from-blue-800 to-blue-900 rounded-xl p-3.5 mt-4">
                   <div className="flex justify-between items-center">
-                    <span className="font-bold text-white text-sm">Total</span>
-                    <span className="text-xl font-extrabold text-white">${singleDueEstimate.toFixed(2)}</span>
+                    <span className="font-bold text-white text-sm">{orderMode ? 'This item' : 'Total'}</span>
+                    <span className="text-xl font-extrabold text-white">${(orderMode ? singleDueEstimate : withBookingFee(singleDueEstimate, sidebarBookingFee)).toFixed(2)}</span>
                   </div>
+                  {orderMode && bookingFeeNow > 0 && (
+                    <div className="flex justify-between items-center mt-1.5 pt-1.5 border-t border-white/20 text-xs text-blue-100" data-testid="booking-fee-row">
+                      <span>Booking fee ({bookingFeePercentLabel(bookingFeePercent)})</span>
+                      <span>+${bookingFeeNow.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {orderMode && (
+                    <div className="flex justify-between items-center mt-1.5 pt-1.5 border-t border-white/20">
+                      <span className="font-bold text-white text-sm">Order total</span>
+                      <span className="text-xl font-extrabold text-white">
+                        {orderQuote ? `$${payNowTotal.toFixed(2)}` : '…'}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="mt-5 bg-gray-50 rounded-xl p-3">

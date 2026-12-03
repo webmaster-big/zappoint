@@ -5,6 +5,7 @@ import { voidPayment } from '../../../services/PaymentService';
 import type { VoidResponse } from '../../../types/Payment.types';
 import type { PaymentsPagePayment } from '../../../types/Payments.types';
 import { paymentReference } from '../../../utils/paymentReference';
+import { withBookingFee } from '../../../utils/bookingFee';
 
 interface VoidDialogProps {
   payment: PaymentsPagePayment | null;
@@ -27,6 +28,8 @@ const VoidDialog: React.FC<VoidDialogProps> = ({
   if (!open || !payment) return null;
 
   const paymentAmount = payment.amount;
+  const bookingFee = payment.booking_fee ?? 0;
+  const voidTotal = bookingFee > 0 ? withBookingFee(paymentAmount, bookingFee) : paymentAmount;
 
   const handleVoid = async () => {
     if (!payment) return;
@@ -36,9 +39,11 @@ const VoidDialog: React.FC<VoidDialogProps> = ({
 
     try {
       const response = await voidPayment(payment.id);
+      const voidedFee = Number(response.booking_fee_voided ?? bookingFee) || 0;
+      const voidedTotal = voidedFee > 0 ? withBookingFee(paymentAmount, voidedFee) : paymentAmount;
 
       onToast(
-        `Payment #${payment.id} voided successfully ($${paymentAmount.toFixed(2)}). The related booking has been cancelled.`,
+        `Payment #${payment.id} voided successfully ($${voidedTotal.toFixed(2)}${voidedFee > 0 ? `, including the $${voidedFee.toFixed(2)} booking fee` : ''}). The related booking has been cancelled.`,
         'success'
       );
 
@@ -93,7 +98,12 @@ const VoidDialog: React.FC<VoidDialogProps> = ({
             <div className="grid grid-cols-2 gap-2 text-sm">
               <div>
                 <span className="text-gray-500">Amount:</span>
-                <span className="ml-2 font-semibold text-gray-900">${paymentAmount.toFixed(2)}</span>
+                <span className="ml-2 font-semibold text-gray-900">${voidTotal.toFixed(2)}</span>
+                {bookingFee > 0 && (
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    ${paymentAmount.toFixed(2)} + ${bookingFee.toFixed(2)} booking fee
+                  </p>
+                )}
               </div>
               <div>
                 <span className="text-gray-500">Method:</span>
@@ -114,7 +124,10 @@ const VoidDialog: React.FC<VoidDialogProps> = ({
 
           <p className="text-sm text-gray-600">
             This will void the entire transaction of{' '}
-            <strong className="text-gray-900">${paymentAmount.toFixed(2)}</strong>{' '}
+            <strong className="text-gray-900">${voidTotal.toFixed(2)}</strong>{' '}
+            {bookingFee > 0 && (
+              <>(${paymentAmount.toFixed(2)} + ${bookingFee.toFixed(2)} booking fee){' '}</>
+            )}
             and <strong className="text-red-600">cancel the related booking</strong>.
           </p>
 
@@ -153,7 +166,7 @@ const VoidDialog: React.FC<VoidDialogProps> = ({
             loading={loading}
             icon={Ban}
           >
-            {loading ? 'Voiding...' : `Void $${paymentAmount.toFixed(2)}`}
+            {loading ? 'Voiding...' : `Void $${voidTotal.toFixed(2)}`}
           </StandardButton>
         </div>
       </div>

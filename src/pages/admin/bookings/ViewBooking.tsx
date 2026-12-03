@@ -729,6 +729,11 @@ const ViewBooking: React.FC = () => {
                         </div>
                         <div>
                           <p className="font-medium text-gray-900">{formatMoney(payment.amount)}</p>
+                          {Number(payment.booking_fee) > 0 && (
+                            <p className="text-xs text-gray-500">
+                              + {formatMoney(payment.booking_fee)} booking fee{payment.status === 'refunded' || payment.status === 'voided' ? ' returned' : ''}
+                            </p>
+                          )}
                           <p className="text-sm text-gray-600">
                             {payment.method ? payment.method.replace('_', ' ').charAt(0).toUpperCase() + payment.method.slice(1).replace('_', ' ') : 'N/A'}
                             {' • '}

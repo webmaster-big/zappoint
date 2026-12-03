@@ -56,6 +56,9 @@ import { feeSupportService } from '../../../services/FeeSupportService';
 import { resolveFeeBreakdown } from '../../../utils/feeTotal';
 import type { FeeBreakdown } from '../../../types/FeeSupport.types';
 import PriceBreakdownDisplay from '../../../components/ui/PriceBreakdownDisplay';
+import BookingFeeRow from '../../../components/payments/BookingFeeRow';
+import { useBookingFeeRate } from '../../../hooks/useBookingFeeRate';
+import { bookingFeeFor, bookingFeePercentLabel, isBookingFeeChanged, withBookingFee } from '../../../utils/bookingFee';
 import { specialPricingService } from '../../../services/SpecialPricingService';
 import { promoService } from '../../../services/PromoService';
 import type { SpecialPricingBreakdown } from '../../../types/SpecialPricing.types';
@@ -273,11 +276,13 @@ const BookPackage: React.FC = () => {
       participants: number;
       totalAmount: number;
       amountPaid: number;
+      bookingFee?: number;
       message: string;
     };
     amounts?: {
       total: number;
       paid: number;
+      bookingFee?: number;
     };
     notice?: string;
   } | null>(null);
@@ -1105,6 +1110,7 @@ const BookPackage: React.FC = () => {
     : totalAfterSpecialPricing;
 
   const { locations: storefrontLocations } = useStorefrontLocations();
+  const { rate: bookingFeeRate, loading: bookingFeeLoading, refresh: refreshBookingFeeRate } = useBookingFeeRate(pkg?.location_id ?? null);
   const callToBookVenue = pkg?.location_id ? findLocationById(storefrontLocations, pkg.location_id) : undefined;
   const packageCallToBook = Boolean(pkg) && packageIsCallToBook(pkg?.availability_schedules ?? null);
 
@@ -1157,6 +1163,9 @@ const BookPackage: React.FC = () => {
       ? Math.min(customPaymentAmount, finalTotal)
       : partialAmount > 0 ? partialAmount : finalTotal;
   const remainingBalance = Math.max(0, finalTotal - amountDueNow);
+  const bookingFeeNow = bookingFeeFor(bookingFeeRate, amountDueNow, finalTotal, feeBreakdown?.fees);
+  const bookingFeePercent = bookingFeeRate?.percent ?? 0;
+  const payNowTotal = withBookingFee(amountDueNow, bookingFeeNow);
 
   const isSubmittingRef = useRef(false);
   const lastSubmitTimeRef = useRef(0);
@@ -1369,7 +1378,7 @@ const BookPackage: React.FC = () => {
           message?: string;
           booking_id?: number;
           confirmation_pending?: boolean;
-          booking?: { booking_date?: string; booking_time?: string; participants?: number; total_amount?: number; amount_paid?: number };
+          booking?: { booking_date?: string; booking_time?: string; participants?: number; total_amount?: number; amount_paid?: number; booking_fee?: number };
         } } })?.response;
         const refusalCode = refusal?.status === 409 ? refusal.data?.code : undefined;
         const existingReference = refusal?.data?.reference_number;
@@ -1393,6 +1402,7 @@ const BookPackage: React.FC = () => {
               participants: Number(existingBooking?.participants ?? participants),
               totalAmount: Number(existingBooking?.total_amount ?? 0),
               amountPaid: Number(existingBooking?.amount_paid ?? 0),
+              bookingFee: Number(existingBooking?.booking_fee ?? 0) || 0,
               message: refusal?.data?.message || `This booking already went through (reference ${existingReference}), so your card was not charged again.`,
             },
           });
@@ -1482,9 +1492,18 @@ const BookPackage: React.FC = () => {
         throw new Error('We could not work out the amount to charge for this booking, so nothing was charged. Please refresh the page and try again, or call us to book.');
       }
       
+      const chargeBookingFee = bookingFeeFor(
+        bookingFeeRate,
+        chargeAmount,
+        Number(response.data.total_amount ?? 0),
+        Array.isArray(response.data.applied_fees) ? response.data.applied_fees : [],
+        Number(response.data.amount_paid ?? 0),
+      );
+
       const paymentData = {
         location_id: pkg.location_id,
         amount: chargeAmount,
+        booking_fee: chargeBookingFee,
         order_id: `P${pkg.id}-${Date.now().toString().slice(-8)}`,
         description: `Package Booking: ${pkg.name}`,
         customer_id: customerId || undefined,
@@ -1534,12 +1553,16 @@ const BookPackage: React.FC = () => {
         amounts: {
           total: Math.round(Number(response.data.total_amount ?? 0) * 100) / 100,
           paid: chargeAmount,
+          bookingFee: Number(paymentResponse.booking_fee ?? chargeBookingFee) || 0,
         },
       });
       setShowConfirmation(true);
       if (isCustomerMode) celebrate();
       checkoutKeyRef.current = newCheckoutKey();
     } catch (err: any) {
+      if (isBookingFeeChanged(err)) {
+        void refreshBookingFeeRate();
+      }
       const userFriendlyMessage = getPaymentErrorMessage(err);
       setPaymentError(userFriendlyMessage);
       setTimeout(() => {
@@ -1609,6 +1632,7 @@ const BookPackage: React.FC = () => {
     const shownTotal = confirmationData.existing?.totalAmount ?? confirmationData.amounts?.total ?? finalTotal;
     const shownPaid = confirmationData.existing?.amountPaid ?? confirmationData.amounts?.paid ?? amountDueNow;
     const shownRemaining = confirmationData.existing || confirmationData.amounts ? Math.max(0, shownTotal - shownPaid) : remainingBalance;
+    const shownBookingFee = confirmationData.existing ? confirmationData.existing.bookingFee ?? 0 : confirmationData.amounts?.bookingFee ?? 0;
     
     return (
       <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 overflow-y-auto animate-backdrop-fade">
@@ -1803,13 +1827,19 @@ const BookPackage: React.FC = () => {
                   </div>
                 )}
                 </>)}
+                {shownBookingFee > 0 && (
+                  <div className="flex justify-between text-sm" data-testid="confirmation-booking-fee">
+                    <span className="text-gray-600">Booking Fee:</span>
+                    <span className="font-medium">${shownBookingFee.toFixed(2)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between pt-3 mt-3 text-sm sm:text-base">
                   <span className="text-gray-600 font-semibold">Total Amount:</span>
-                  <span className="font-bold text-blue-800 text-lg sm:text-xl">${shownTotal.toFixed(2)}</span>
+                  <span className="font-bold text-blue-800 text-lg sm:text-xl">${withBookingFee(shownTotal, shownBookingFee).toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between text-sm sm:text-base">
                   <span className="text-gray-600">Amount Paid:</span>
-                  <span className="font-medium text-green-600">${shownPaid.toFixed(2)}</span>
+                  <span className="font-medium text-green-600">${withBookingFee(shownPaid, shownBookingFee).toFixed(2)}</span>
                 </div>
                 {shownRemaining > 0 && (
                   <div className="flex justify-between text-sm sm:text-base">
@@ -2827,8 +2857,13 @@ const BookPackage: React.FC = () => {
                         </div>
                         <div className="text-sm text-blue-800">
                           <p className="mb-2">
-                            Pay <span className="font-bold text-lg">${partialAmount.toFixed(2)}</span> now to secure your booking.
+                            Pay <span className="font-bold text-lg" data-testid="pay-now-amount">${withBookingFee(partialAmount, bookingFeeNow).toFixed(2)}</span> now to secure your booking.
                           </p>
+                          {bookingFeeNow > 0 && (
+                            <p className="text-xs text-blue-700 mb-2" data-testid="booking-fee-breakdown">
+                              ${partialAmount.toFixed(2)} deposit + ${bookingFeeNow.toFixed(2)} booking fee ({bookingFeePercentLabel(bookingFeePercent)})
+                            </p>
+                          )}
                           <p className="text-xs text-blue-700">
                             The remaining <span className="font-semibold">${(finalTotal - partialAmount).toFixed(2)}</span> will be due on the day of your visit.
                           </p>
@@ -2847,8 +2882,13 @@ const BookPackage: React.FC = () => {
                         </div>
                         <div className="text-sm text-gray-700">
                           <p>
-                            Pay <span className="font-bold text-lg">${finalTotal.toFixed(2)}</span> to complete your booking.
+                            Pay <span className="font-bold text-lg" data-testid="pay-now-amount">${withBookingFee(finalTotal, bookingFeeNow).toFixed(2)}</span> to complete your booking.
                           </p>
+                          {bookingFeeNow > 0 && (
+                            <p className="text-xs text-gray-600 mt-1" data-testid="booking-fee-breakdown">
+                              ${finalTotal.toFixed(2)} + ${bookingFeeNow.toFixed(2)} booking fee ({bookingFeePercentLabel(bookingFeePercent)})
+                            </p>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -2922,7 +2962,7 @@ const BookPackage: React.FC = () => {
                     variant="primary"
                     size="md"
                     onClick={(e) => handlePayNow(e)}
-                    disabled={isProcessingPayment || specialChecking || specialCheckFailed || promoStale || !cardComplete || firstMissingRequired(customFields, customFieldAnswers) !== null}
+                    disabled={isProcessingPayment || bookingFeeLoading || specialChecking || specialCheckFailed || promoStale || !cardComplete || firstMissingRequired(customFields, customFieldAnswers) !== null}
                     className="flex items-center justify-center flex-1 sm:flex-initial"
                   >
                     {isProcessingPayment ? (
@@ -2935,7 +2975,7 @@ const BookPackage: React.FC = () => {
                         <svg className="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path>
                         </svg>
-                        Pay ${amountDueNow.toFixed(2)}
+                        Pay ${payNowTotal.toFixed(2)}
                       </>
                     )}
                   </StandardButton>
@@ -3162,11 +3202,12 @@ const BookPackage: React.FC = () => {
               {feeBreakdown && feeBreakdown.fees.length > 0 && (
                 <PriceBreakdownDisplay breakdown={feeBreakdown} compact className="pt-1" />
               )}
+              <BookingFeeRow fee={bookingFeeNow} percent={bookingFeePercent} className="pt-0.5" />
               
               <div className="bg-gradient-to-r from-blue-800 to-blue-900 rounded-xl p-3.5 mt-2">
                 <div className="flex justify-between items-center">
                   <span className="font-bold text-white text-sm">Total</span>
-                  <span className="text-xl font-extrabold text-white">${finalTotal.toFixed(2)}</span>
+                  <span className="text-xl font-extrabold text-white" data-testid="order-total">${withBookingFee(finalTotal, bookingFeeNow).toFixed(2)}</span>
                 </div>
               </div>
 
@@ -3451,11 +3492,12 @@ const BookPackage: React.FC = () => {
                 {feeBreakdown && feeBreakdown.fees.length > 0 && (
                   <PriceBreakdownDisplay breakdown={feeBreakdown} compact className="pt-1" />
                 )}
+                <BookingFeeRow fee={bookingFeeNow} percent={bookingFeePercent} className="pt-0.5" />
 
                 <div className="bg-gradient-to-r from-blue-800 to-blue-900 rounded-xl p-3.5 mt-2">
                   <div className="flex justify-between items-center">
                     <span className="font-bold text-white text-sm">Total</span>
-                    <span className="text-xl font-extrabold text-white">${finalTotal.toFixed(2)}</span>
+                    <span className="text-xl font-extrabold text-white">${withBookingFee(finalTotal, bookingFeeNow).toFixed(2)}</span>
                   </div>
                 </div>
 

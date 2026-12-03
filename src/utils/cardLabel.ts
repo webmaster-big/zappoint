@@ -7,6 +7,7 @@ export interface CardBearingPayment {
   paid_at?: string | null;
   created_at?: string | null;
   amount?: number | string | null;
+  booking_fee?: number | string | null;
   notes?: string | null;
   id?: number | string | null;
 }

@@ -18,6 +18,22 @@ export interface AccountingSummary {
     gift_card: number;
     other: number;
   };
+  collected?: number;
+  booking_fee?: number;
+  deposits?: number;
+  full_payments?: number;
+  balance_payments?: number;
+  unlinked_paid?: number;
+  payment_count?: number;
+}
+
+export interface CategoryCard {
+  key: string;
+  name: string;
+  collected: number;
+  booking_fee: number;
+  records: number;
+  payment_count: number;
 }
 
 export interface CategoryItem {
@@ -77,6 +93,7 @@ export interface DailyReceipts {
 export interface ReportData {
   summary: AccountingSummary;
   categories: CategoryData[];
+  category_cards?: CategoryCard[];
   note?: string; // Explains Add-ons visibility
   receipts?: DailyReceipts;
 }
@@ -152,6 +169,119 @@ export interface SummaryTrendParams {
   start_date: string;
   end_date: string;
   view_mode?: 'booked_on' | 'booked_for';
+}
+
+export type BaseCardKey =
+  | 'quantity_sold'
+  | 'discount_amount'
+  | 'tax_amount'
+  | 'total_billed'
+  | 'collected'
+  | 'booking_fee'
+  | 'deposits'
+  | 'collected_via_gateway'
+  | 'collected_via_gateway_net';
+
+export type PaymentKind = 'deposit' | 'full' | 'balance';
+
+export type CardPayableType = 'booking' | 'attraction_purchase' | 'event_purchase' | 'ticket_order';
+
+export interface CardDetailReversal {
+  id: number;
+  kind: 'refund' | 'void';
+  at: string | null;
+  amount: number;
+  booking_fee: number;
+}
+
+export interface CardDetailPayment {
+  id: number;
+  payable_type: CardPayableType;
+  payable_id: number;
+  reference: string | null;
+  category: string | null;
+  kind: PaymentKind;
+  paid_at: string | null;
+  method: string;
+  channel: string | null;
+  status: string;
+  amount: number;
+  booking_fee: number;
+  in_report_amount: number;
+  in_report_fee: number;
+  card_label: string | null;
+  transaction_id: string | null;
+  reversals: CardDetailReversal[];
+}
+
+export interface CardDetailRecord {
+  payable_type: Exclude<CardPayableType, 'ticket_order'>;
+  id: number;
+  reference: string | null;
+  name: string;
+  category: string;
+  date: string | null;
+  quantity: number;
+  total_billed: number;
+  discount: number;
+  tax: number;
+  customer_fees: number;
+  amount_paid: number;
+  booking_fee: number;
+  collected: number;
+  balance: number;
+}
+
+export interface CardDetailTotals {
+  payment_count: number;
+  deposits: number;
+  full_payments: number;
+  balance_payments: number;
+  booking_fee: number;
+  booking_fee_charged: number;
+  booking_fee_refunded: number;
+  reversals: number;
+  collected: number;
+  unlinked_paid: number;
+  gateway_deductions?: number;
+}
+
+export interface CardDetail {
+  card: string;
+  label: string;
+  value: number;
+  location: { id: number | null; name: string };
+  start_date: string;
+  end_date: string;
+  view_mode: 'booked_on' | 'booked_for';
+  category_filter: string | null;
+  totals: CardDetailTotals;
+  payments: CardDetailPayment[];
+  records: CardDetailRecord[];
+}
+
+export interface CardDetailResponse {
+  success: boolean;
+  data: CardDetail;
+}
+
+export interface CardDetailParams {
+  card: string;
+  location_id: number | null;
+  start_date: string;
+  end_date?: string;
+  view_mode?: 'booked_on' | 'booked_for';
+  payment_status?: 'paid' | 'partial' | 'pending' | 'all';
+  category_filter?: string;
+}
+
+export interface CardPreferences {
+  hidden: string[];
+}
+
+export interface CardPreferencesResponse {
+  success: boolean;
+  data: CardPreferences;
 }
 
 export interface ExportParams {

@@ -145,10 +145,12 @@ export interface TicketOrder {
 
 export class OrderAlreadyPlacedError extends Error {
   order: TicketOrder;
+  bookingFee: number;
 
-  constructor(message: string, order: TicketOrder) {
+  constructor(message: string, order: TicketOrder, bookingFee = 0) {
     super(message);
     this.order = order;
+    this.bookingFee = bookingFee;
   }
 }
 
@@ -303,9 +305,13 @@ const ticketOrderService = {
       rememberCheckoutToken('ticket_order', order.id, data.qr_token);
       return order;
     } catch (error) {
-      const refusal = (error as { response?: { status?: number; data?: { code?: string; message?: string; data?: TicketOrder } } })?.response;
+      const refusal = (error as { response?: { status?: number; data?: { code?: string; message?: string; data?: TicketOrder; booking_fee?: number | string } } })?.response;
       if (refusal?.status === 409 && refusal.data?.code === 'ALREADY_PURCHASED' && refusal.data.data) {
-        throw new OrderAlreadyPlacedError(refusal.data.message || 'This order already went through, so your card was not charged again.', refusal.data.data);
+        throw new OrderAlreadyPlacedError(
+          refusal.data.message || 'This order already went through, so your card was not charged again.',
+          refusal.data.data,
+          Number(refusal.data.booking_fee ?? 0) || 0,
+        );
       }
       throw new Error(messageFrom(error, 'We could not place your order just now.'));
     }

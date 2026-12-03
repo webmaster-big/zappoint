@@ -228,7 +228,7 @@ function App() {
           <Route path="/checkout" element={<><PageViewBeacon pageType="checkout" /><CheckoutGate /></>} />
           <Route path="/browse" element={<><PageViewBeacon pageType="home" /><EntertainmentLandingPage /></>} />
           <Route path="/customer/reservations" element={<CustomerProtectedRoute><><PageViewBeacon pageType="my_reservations" /><CustomerReservations /></></CustomerProtectedRoute>} />
-          <Route path="/customer/party/:bookingId" element={<CustomerProtectedRoute returnAfterSignIn><><PageViewBeacon pageType="party_organizer" /><PartyOrganizer /></></CustomerProtectedRoute>} />
+          <Route path="/customer/party/:bookingId" element={<><PageViewBeacon pageType="party_organizer" /><PartyOrganizer /></>} />
           <Route path="/customer/attractions" element={<CustomerProtectedRoute><><PageViewBeacon pageType="my_attractions" /><MyAttractions /></></CustomerProtectedRoute>} />
           <Route path="/customer/events" element={<CustomerProtectedRoute><><PageViewBeacon pageType="my_events" /><MyEvents /></></CustomerProtectedRoute>} />
           <Route path="/customer/notifications" element={<CustomerProtectedRoute><><PageViewBeacon pageType="my_notifications" /><CustomerNotifications /></></CustomerProtectedRoute>} />

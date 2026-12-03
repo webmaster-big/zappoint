@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useParams, useSearchParams, Link } from 'react-router-dom';
 import { 
   DollarSign, 
@@ -22,6 +22,7 @@ import type { Payment } from '../../../types/Payment.types';
 import type { PaymentsPagePayment } from '../../../types/Payments.types';
 import { cardLabelFor } from '../../../utils/cardLabel';
 import { paymentReference } from '../../../utils/paymentReference';
+import { withBookingFee } from '../../../utils/bookingFee';
 import StandardButton from '../../../components/ui/StandardButton';
 import Toast from '../../../components/ui/Toast';
 import { getImageUrl } from '../../../utils/storage';
@@ -29,6 +30,36 @@ import { formatLocalDateTime, parseLocalDate } from '../../../utils/timeFormat';
 import RefundModal from '../../../components/admin/payments/RefundModal';
 import VoidDialog from '../../../components/admin/payments/VoidDialog';
 import ManualRefundModal from '../../../components/admin/payments/ManualRefundModal';
+
+const toPaymentsPagePayment = (p: Payment): PaymentsPagePayment => ({
+  id: p.id,
+  payable_id: p.payable_id,
+  payable_type: p.payable_type,
+  customer_id: p.customer_id ?? undefined,
+  location_id: p.location_id,
+  amount: Number(p.amount),
+  booking_fee: Number(p.booking_fee) || 0,
+  currency: p.currency,
+  method: p.method as PaymentsPagePayment['method'],
+  status: p.status as PaymentsPagePayment['status'],
+  transaction_id: p.transaction_id,
+  internal_reference: p.internal_reference ?? null,
+  display_reference: p.display_reference ?? null,
+  payment_id: p.payment_id ?? undefined,
+  notes: p.notes ?? undefined,
+  paid_at: p.paid_at ?? undefined,
+  refunded_at: p.refunded_at ?? undefined,
+  created_at: p.created_at,
+  updated_at: p.updated_at,
+  booking: p.booking,
+  attractionPurchase: p.attractionPurchase || p.attraction_purchase,
+  customerName: p.customer ? `${p.customer.first_name} ${p.customer.last_name}` : p.booking?.guest_name || undefined,
+  customerEmail: p.customer?.email || p.booking?.guest_email || undefined,
+  signature_image: p.signature_image,
+  terms_accepted: p.terms_accepted,
+  card_last_four: p.card_last_four,
+  card_type: p.card_type,
+});
 
 const ViewPayment: React.FC = () => {
   const { themeColor, fullColor } = useThemeColor();
@@ -83,44 +114,14 @@ const ViewPayment: React.FC = () => {
     }
   };
 
-  const toPaymentsPagePayment = (p: Payment): PaymentsPagePayment => ({
-    id: p.id,
-    payable_id: p.payable_id,
-    payable_type: p.payable_type,
-    customer_id: p.customer_id ?? undefined,
-    location_id: p.location_id,
-    amount: Number(p.amount),
-    currency: p.currency,
-    method: p.method as PaymentsPagePayment['method'],
-    status: p.status as PaymentsPagePayment['status'],
-    transaction_id: p.transaction_id,
-    internal_reference: p.internal_reference ?? null,
-    display_reference: p.display_reference ?? null,
-    payment_id: p.payment_id ?? undefined,
-    notes: p.notes ?? undefined,
-    paid_at: p.paid_at ?? undefined,
-    refunded_at: p.refunded_at ?? undefined,
-    created_at: p.created_at,
-    updated_at: p.updated_at,
-    booking: p.booking,
-    attractionPurchase: p.attractionPurchase || p.attraction_purchase,
-    customerName: p.customer ? `${p.customer.first_name} ${p.customer.last_name}` : p.booking?.guest_name || undefined,
-    customerEmail: p.customer?.email || p.booking?.guest_email || undefined,
-    signature_image: p.signature_image,
-    terms_accepted: p.terms_accepted,
-    card_last_four: p.card_last_four,
-    card_type: p.card_type,
-  });
 
   const handleRefundComplete = () => {
     setShowRefundModal(false);
-    setToast({ message: 'Payment refunded successfully', type: 'success' });
     reloadPayment();
   };
 
   const handleVoidComplete = () => {
     setShowVoidDialog(false);
-    setToast({ message: 'Payment voided successfully', type: 'success' });
     reloadPayment();
   };
 
@@ -168,6 +169,8 @@ const ViewPayment: React.FC = () => {
     loadPayment();
   }, [id]);
 
+  const dialogPayment = useMemo(() => (payment ? toPaymentsPagePayment(payment) : null), [payment]);
+
   if (loading) {
     return (
       <div className="flex justify-center items-center h-64">
@@ -197,6 +200,8 @@ const ViewPayment: React.FC = () => {
   }
 
   const cardLabel = cardLabelFor(payment);
+  const bookingFee = Number(payment.booking_fee) || 0;
+  const isReturnedPayment = payment.status === 'refunded' || payment.status === 'voided';
 
   const statusColors: Record<string, string> = {
     pending: 'bg-yellow-100 text-yellow-800',
@@ -347,6 +352,16 @@ const ViewPayment: React.FC = () => {
                   <p className="font-medium text-gray-900 text-2xl">
                     ${Number(payment.amount).toFixed(2)} {payment.currency}
                   </p>
+                  {bookingFee > 0 && (
+                    <>
+                      <p className="text-sm text-gray-600 mt-1">
+                        {isReturnedPayment ? 'Booking fee returned' : 'Booking fee'} ${bookingFee.toFixed(2)}
+                      </p>
+                      <p className="text-sm text-gray-600">
+                        {isReturnedPayment ? 'Returned to card' : 'Charged to card'} ${withBookingFee(Number(payment.amount), bookingFee).toFixed(2)}
+                      </p>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -702,7 +717,7 @@ const ViewPayment: React.FC = () => {
       </div>
 
       <RefundModal
-        payment={toPaymentsPagePayment(payment)}
+        payment={dialogPayment}
         open={showRefundModal}
         onClose={() => setShowRefundModal(false)}
         onRefundComplete={handleRefundComplete}
@@ -714,7 +729,7 @@ const ViewPayment: React.FC = () => {
       />
 
       <VoidDialog
-        payment={toPaymentsPagePayment(payment)}
+        payment={dialogPayment}
         open={showVoidDialog}
         onClose={() => setShowVoidDialog(false)}
         onVoidComplete={handleVoidComplete}
@@ -722,7 +737,7 @@ const ViewPayment: React.FC = () => {
       />
 
       <ManualRefundModal
-        payment={toPaymentsPagePayment(payment)}
+        payment={dialogPayment}
         open={showManualRefundModal}
         onClose={() => setShowManualRefundModal(false)}
         onRefundComplete={handleManualRefundComplete}
