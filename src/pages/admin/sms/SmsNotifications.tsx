@@ -170,7 +170,11 @@ const SmsNotifications = () => {
                       <div className="flex items-center gap-1.5 flex-shrink-0">
                         <button
                           onClick={() => handleToggle(n)}
-                          title={n.is_active ? 'Active — click to disable' : 'Disabled — click to enable'}
+                          title={n.location_id !== null
+                            ? (n.is_active
+                              ? `Active — click to switch off. ${n.location?.name ?? 'This location'} then uses the company-wide text, if that one is on.`
+                              : `Off — ${n.location?.name ?? 'this location'} uses the company-wide text, if that one is on. Click to switch on.`)
+                            : (n.is_active ? 'Active — click to disable' : 'Disabled — click to enable')}
                           className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium transition ${n.is_active ? `bg-${themeColor}-100 text-${themeColor}-700 hover:bg-${themeColor}-200` : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
                         >
                           <Power className="w-3 h-3" /> {n.is_active ? 'Active' : 'Off'}
@@ -476,6 +480,11 @@ function EditModal({ notification, allItems, locations, onOpen, onVersionCreated
             <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} className={`rounded text-${themeColor}-600`} />
             Active
           </label>
+          {isLocationVersion && !active && (
+            <p className="-mt-2 text-xs text-gray-500" data-testid="sms-version-off-note">
+              While this version is off, {notification.location?.name ?? 'this location'} uses the company-wide text, if that one is on.
+            </p>
+          )}
 
           <div className="border-t border-gray-100 pt-3">
             <label className="block text-xs font-medium text-gray-700 mb-1">Send a test</label>

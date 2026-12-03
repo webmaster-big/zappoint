@@ -14,8 +14,10 @@ import EscapeRoomGameBanner from '../../components/waiver/EscapeRoomGameBanner';
 import { celebrate } from '../../utils/celebrate';
 import { formatDateLong } from '../../utils/timeFormat';
 
+const SAMPLE_TOKENS = new Set(['sample', 'SampleLinkK7q2Rw9Xy4Zb6Cd8Ef0Gh3Jk5Mn7Pq9Rs2Tv4W']);
+
 /** Token-addressed customer waiver page: /waiver/:token (email / SMS / staff-sent link). */
-const WaiverForm = ({ group = false }: { group?: boolean }) => {
+const WaiverForm =({ group = false }: { group?: boolean }) => {
   const { token } = useParams<{ token: string }>();
   const [context, setContext] = useState<WaiverFormContext | null>(null);
   const [loading, setLoading] = useState(true);
@@ -27,8 +29,8 @@ const WaiverForm = ({ group = false }: { group?: boolean }) => {
 
   useEffect(() => {
     if (!token) return;
-    if (token === 'sample' && !group) {
-      setError('This is a sample waiver link from a test email. Guests get a link to their own waiver.');
+    if (SAMPLE_TOKENS.has(token) && !group) {
+      setError('This is a sample waiver link from a test message. Guests get a link to their own waiver.');
       setLoading(false);
       return;
     }

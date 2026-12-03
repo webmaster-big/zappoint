@@ -51,6 +51,27 @@ const storedCustomerToken = (): string | null => {
 
 const LINK_KEY_STORE = 'zapzone_party_link:';
 
+const LINK_NEEDED = {
+  status: 401,
+  code: 'PARTY_LINK_NEEDED',
+  message: 'To see this party, open the link in your booking confirmation email, or sign in to your account.',
+};
+
+const LINK_NEEDED_STAFF_BROWSER = {
+  ...LINK_NEEDED,
+  message: 'To see this party, open the link in the booking confirmation email.',
+};
+
+const hasStaffSession = (): boolean => {
+  try {
+    return Boolean(JSON.parse(localStorage.getItem('zapzone_user') || 'null')?.token);
+  } catch {
+    return false;
+  }
+};
+
+const linkNeeded = () => (hasStaffSession() ? LINK_NEEDED_STAFF_BROWSER : LINK_NEEDED);
+
 const readLinkKey = (bookingId: string | undefined, search: string, hash: string): string | null => {
   const fromUrl = new URLSearchParams(search).get('k') || new URLSearchParams(hash.replace(/^#/, '')).get('k');
   const storeKey = `${LINK_KEY_STORE}${bookingId ?? ''}`;
@@ -109,7 +130,8 @@ const PartyOrganizer = () => {
       return;
     }
     if (!linkKey && !storedCustomerToken()) {
-      sendToSignIn();
+      setLoadError(linkNeeded());
+      setLoading(false);
       return;
     }
     try {
@@ -117,7 +139,7 @@ const PartyOrganizer = () => {
       setLoadError(null);
     } catch (err) {
       if (partyErrorStatus(err) === 401) {
-        sendToSignIn();
+        setLoadError(linkNeeded());
         return;
       }
       setLoadError({
@@ -128,7 +150,7 @@ const PartyOrganizer = () => {
     } finally {
       setLoading(false);
     }
-  }, [id, linkKey, sendToSignIn]);
+  }, [id, linkKey]);
 
   useEffect(() => {
     reload();
@@ -275,12 +297,22 @@ const PartyOrganizer = () => {
                 {switching ? 'Signing out…' : 'Sign in with a different account'}
               </button>
             )}
-            <Link
-              to="/customer/reservations"
-              className="px-4 py-2 whitespace-nowrap bg-gray-100 text-gray-700 text-sm font-semibold rounded-lg hover:bg-gray-200 transition"
-            >
-              Go to My Bookings
-            </Link>
+            {loadError?.code === LINK_NEEDED.code ? (!hasStaffSession() && (
+              <button
+                type="button"
+                onClick={sendToSignIn}
+                className="px-4 py-2 whitespace-nowrap bg-blue-700 text-white text-sm font-semibold rounded-lg hover:bg-blue-800 transition"
+              >
+                Sign in
+              </button>
+            )) : (
+              <Link
+                to="/customer/reservations"
+                className="px-4 py-2 whitespace-nowrap bg-gray-100 text-gray-700 text-sm font-semibold rounded-lg hover:bg-gray-200 transition"
+              >
+                Go to My Bookings
+              </Link>
+            )}
           </div>
         </div>
       </div>

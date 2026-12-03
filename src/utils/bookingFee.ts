@@ -61,3 +61,8 @@ export const netBookingFee = (payments: Array<{ status?: string | null; booking_
   }, 0);
   return Math.max(0, cents) / 100;
 };
+
+export const purchaseBookingFee = (purchase: {
+  payments?: Array<{ status?: string | null; booking_fee?: number | string | null }> | null;
+  order_booking_fee?: number | string | null;
+} | null | undefined): number => (toCents(netBookingFee(purchase?.payments)) + Math.max(0, toCents(purchase?.order_booking_fee))) / 100;

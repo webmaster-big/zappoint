@@ -48,6 +48,7 @@ export interface AttractionPurchase {
   id: number;
   attraction_id: number;
   ticket_order_id?: number | null;
+  order_booking_fee?: number | string | null;
   line_position?: number | null;
   customer_id?: number;
   location_id?: number;

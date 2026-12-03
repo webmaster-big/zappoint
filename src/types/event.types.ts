@@ -43,6 +43,7 @@ export interface EventPurchase {
   reference_number: string;
   event_id: number;
   ticket_order_id?: number | null;
+  order_booking_fee?: number | string | null;
   line_position?: number | null;
   customer_id: number | null;
   location_id: number;

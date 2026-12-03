@@ -95,6 +95,7 @@ const RECORD_COLUMNS: Column[] = [
   { label: 'Qty', align: 'right' },
   { label: 'Total billed', align: 'right' },
   { label: 'Discount', align: 'right' },
+  { label: 'Customer fees', align: 'right' },
   { label: 'Tax', align: 'right' },
   { label: 'Paid', align: 'right' },
   { label: 'Booking fee', align: 'right' },
@@ -170,14 +171,14 @@ const EmptyRows = ({ text }: { text: string }) => (
   <p className="py-6 text-center text-sm text-gray-500 border border-dashed border-gray-200 rounded-lg">{text}</p>
 );
 
-const TableHead = ({ columns }: { columns: Column[] }) => (
+const TableHead = ({ columns, dense = false }: { columns: Column[]; dense?: boolean }) => (
   <thead>
     <tr className="border-b border-gray-200">
       {columns.map(column => (
         <th
           key={column.label}
           scope="col"
-          className={`py-2 px-3 font-medium text-gray-600 whitespace-nowrap ${column.align === 'right' ? 'text-right' : 'text-left'}`}
+          className={`py-2 ${dense ? 'px-2' : 'px-3'} font-medium text-gray-600 whitespace-nowrap ${column.align === 'right' ? 'text-right' : 'text-left'}`}
         >
           {column.label}
         </th>
@@ -262,31 +263,32 @@ const PaymentsTable = ({ payments }: { payments: CardDetailPayment[] }) => (
 const RecordsTable = ({ records }: { records: CardDetailRecord[] }) => (
   <div className="overflow-x-auto border border-gray-100 rounded-lg">
     <table className="w-full text-sm">
-      <TableHead columns={RECORD_COLUMNS} />
+      <TableHead columns={RECORD_COLUMNS} dense />
       <tbody className="divide-y divide-gray-100">
         {records.map(record => (
           <tr key={`${record.payable_type}-${record.id}`}>
-            <td className="py-2 px-3 whitespace-nowrap text-gray-900">
+            <td className="py-2 px-2 whitespace-nowrap text-gray-900">
               <div className="font-medium text-gray-900">{record.reference || '—'}</div>
               <div className="text-xs text-gray-500">
                 {PAYABLE_LABELS[record.payable_type] ?? 'Sale'} #{record.id}
               </div>
             </td>
-            <td className="py-2 px-3 text-gray-900">
+            <td className="py-2 px-2 text-gray-900">
               <div className="max-w-[14rem] truncate" title={record.name}>{record.name || '—'}</div>
             </td>
-            <td className="py-2 px-3 whitespace-nowrap text-gray-700">{record.category || '—'}</td>
-            <td className="py-2 px-3 whitespace-nowrap text-gray-700">{formatDay(record.date)}</td>
-            <td className="py-2 px-3 whitespace-nowrap text-right tabular-nums text-gray-900">{toNumber(record.quantity).toLocaleString()}</td>
-            <td className="py-2 px-3 whitespace-nowrap text-right tabular-nums text-gray-900">{formatCurrency(record.total_billed)}</td>
-            <td className="py-2 px-3 whitespace-nowrap text-right tabular-nums text-gray-400">
+            <td className="py-2 px-2 whitespace-nowrap text-gray-700">{record.category || '—'}</td>
+            <td className="py-2 px-2 whitespace-nowrap text-gray-700">{formatDay(record.date)}</td>
+            <td className="py-2 px-2 whitespace-nowrap text-right tabular-nums text-gray-900">{toNumber(record.quantity).toLocaleString()}</td>
+            <td className="py-2 px-2 whitespace-nowrap text-right tabular-nums text-gray-900">{formatCurrency(record.total_billed)}</td>
+            <td className="py-2 px-2 whitespace-nowrap text-right tabular-nums text-gray-400">
               <span className={record.discount > 0 ? 'text-red-600' : ''}>{formatNegativeCurrency(record.discount)}</span>
             </td>
-            <td className="py-2 px-3 whitespace-nowrap text-right tabular-nums text-gray-900">{formatCurrency(record.tax)}</td>
-            <td className="py-2 px-3 whitespace-nowrap text-right tabular-nums text-gray-900">{formatCurrency(record.amount_paid)}</td>
-            <td className="py-2 px-3 whitespace-nowrap text-right tabular-nums text-gray-900">{formatCurrency(record.booking_fee)}</td>
-            <td className="py-2 px-3 whitespace-nowrap text-right tabular-nums font-semibold text-gray-900">{formatCurrency(record.collected)}</td>
-            <td className="py-2 px-3 whitespace-nowrap text-right tabular-nums font-semibold text-gray-400">
+            <td className="py-2 px-2 whitespace-nowrap text-right tabular-nums text-gray-900" data-testid="record-customer-fees">{formatCurrency(record.customer_fees)}</td>
+            <td className="py-2 px-2 whitespace-nowrap text-right tabular-nums text-gray-900">{formatCurrency(record.tax)}</td>
+            <td className="py-2 px-2 whitespace-nowrap text-right tabular-nums text-gray-900">{formatCurrency(record.amount_paid)}</td>
+            <td className="py-2 px-2 whitespace-nowrap text-right tabular-nums text-gray-900">{formatCurrency(record.booking_fee)}</td>
+            <td className="py-2 px-2 whitespace-nowrap text-right tabular-nums font-semibold text-gray-900">{formatCurrency(record.collected)}</td>
+            <td className="py-2 px-2 whitespace-nowrap text-right tabular-nums font-semibold text-gray-400">
               <span className={record.balance > 0 ? 'text-orange-600' : ''}>{formatCurrency(record.balance)}</span>
             </td>
           </tr>
@@ -440,7 +442,7 @@ const CardDetailModal = ({ target, scope, onClose }: CardDetailModalProps) => {
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="bg-white rounded-xl shadow-2xl w-full max-w-6xl max-h-[90vh] flex flex-col min-w-0"
+        className="bg-white rounded-xl shadow-2xl w-full max-w-7xl max-h-[90vh] flex flex-col min-w-0"
       >
         <div className="flex items-start justify-between gap-3 border-b border-gray-100 px-4 py-3 sm:px-6 sm:py-4">
           <div className="min-w-0">
