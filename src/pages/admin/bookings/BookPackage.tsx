@@ -57,8 +57,7 @@ import { resolveFeeBreakdown } from '../../../utils/feeTotal';
 import type { FeeBreakdown } from '../../../types/FeeSupport.types';
 import PriceBreakdownDisplay from '../../../components/ui/PriceBreakdownDisplay';
 import BookingFeeRow from '../../../components/payments/BookingFeeRow';
-import { useBookingFeeRate } from '../../../hooks/useBookingFeeRate';
-import { bookingFeeFor, bookingFeePercentLabel, isBookingFeeChanged, withBookingFee } from '../../../utils/bookingFee';
+import { feeLinesLabel, isBookingFeeChanged, paymentFeesForSingle, sumFeeLines, withBookingFee } from '../../../utils/bookingFee';
 import { specialPricingService } from '../../../services/SpecialPricingService';
 import { promoService } from '../../../services/PromoService';
 import type { SpecialPricingBreakdown } from '../../../types/SpecialPricing.types';
@@ -307,6 +306,8 @@ const BookPackage: React.FC = () => {
   const [termsAccepted, setTermsAccepted] = useState<boolean>(false);
   const [signatureTermsErrors, setSignatureTermsErrors] = useState<Record<string, string>>({});
   const [feeBreakdown, setFeeBreakdown] = useState<FeeBreakdown | null>(null);
+  const [feeBreakdownLoading, setFeeBreakdownLoading] = useState(true);
+  const [feeRefresh, setFeeRefresh] = useState(0);
   const [specialPricingBreakdown, setSpecialPricingBreakdown] = useState<SpecialPricingBreakdown | null>(null);
   const [specialChecking, setSpecialChecking] = useState(false);
   const [specialCheckFailed, setSpecialCheckFailed] = useState(false);
@@ -389,8 +390,11 @@ const BookPackage: React.FC = () => {
   useEffect(() => {
     if (!pkg) {
       setFeeBreakdown(null);
+      setFeeBreakdownLoading(false);
       return;
     }
+    let cancelled = false;
+    setFeeBreakdownLoading(true);
     const timeoutId = setTimeout(async () => {
       try {
         const pkgPrice = Number(pkg.price ?? 0);
@@ -421,16 +425,23 @@ const BookPackage: React.FC = () => {
           base_price: basePrice,
           location_id: pkg.location_id || undefined,
         });
+        if (cancelled) return;
         if (response.success && response.data) {
           setFeeBreakdown(response.data);
         }
       } catch (error) {
+        if (cancelled) return;
         console.error('Error fetching fee breakdown:', error);
         setFeeBreakdown(null);
+      } finally {
+        if (!cancelled) setFeeBreakdownLoading(false);
       }
     }, 500);
-    return () => clearTimeout(timeoutId);
-  }, [pkg, participants, selectedAddOns, selectedAttractions]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timeoutId);
+    };
+  }, [pkg, participants, selectedAddOns, selectedAttractions, feeRefresh]);
 
   useEffect(() => {
     if (!pkg || !selectedDate) {
@@ -1110,7 +1121,6 @@ const BookPackage: React.FC = () => {
     : totalAfterSpecialPricing;
 
   const { locations: storefrontLocations } = useStorefrontLocations();
-  const { rate: bookingFeeRate, loading: bookingFeeLoading, refresh: refreshBookingFeeRate } = useBookingFeeRate(pkg?.location_id ?? null);
   const callToBookVenue = pkg?.location_id ? findLocationById(storefrontLocations, pkg.location_id) : undefined;
   const packageCallToBook = Boolean(pkg) && packageIsCallToBook(pkg?.availability_schedules ?? null);
 
@@ -1163,8 +1173,8 @@ const BookPackage: React.FC = () => {
       ? Math.min(customPaymentAmount, finalTotal)
       : partialAmount > 0 ? partialAmount : finalTotal;
   const remainingBalance = Math.max(0, finalTotal - amountDueNow);
-  const bookingFeeNow = bookingFeeFor(bookingFeeRate, amountDueNow, finalTotal, feeBreakdown?.fees);
-  const bookingFeePercent = bookingFeeRate?.percent ?? 0;
+  const bookingFeeLines = paymentFeesForSingle(feeBreakdown?.payment_fees, feeBreakdown?.payment_fees_apply === true, amountDueNow, finalTotal, feeBreakdown?.fees);
+  const bookingFeeNow = sumFeeLines(bookingFeeLines);
   const payNowTotal = withBookingFee(amountDueNow, bookingFeeNow);
 
   const isSubmittingRef = useRef(false);
@@ -1492,13 +1502,14 @@ const BookPackage: React.FC = () => {
         throw new Error('We could not work out the amount to charge for this booking, so nothing was charged. Please refresh the page and try again, or call us to book.');
       }
       
-      const chargeBookingFee = bookingFeeFor(
-        bookingFeeRate,
+      const chargeBookingFee = sumFeeLines(paymentFeesForSingle(
+        feeBreakdown?.payment_fees,
+        feeBreakdown?.payment_fees_apply === true,
         chargeAmount,
         Number(response.data.total_amount ?? 0),
         Array.isArray(response.data.applied_fees) ? response.data.applied_fees : [],
         Number(response.data.amount_paid ?? 0),
-      );
+      ));
 
       const paymentData = {
         location_id: pkg.location_id,
@@ -1561,7 +1572,7 @@ const BookPackage: React.FC = () => {
       checkoutKeyRef.current = newCheckoutKey();
     } catch (err: any) {
       if (isBookingFeeChanged(err)) {
-        void refreshBookingFeeRate();
+        setFeeRefresh((n) => n + 1);
       }
       const userFriendlyMessage = getPaymentErrorMessage(err);
       setPaymentError(userFriendlyMessage);
@@ -2861,7 +2872,7 @@ const BookPackage: React.FC = () => {
                           </p>
                           {bookingFeeNow > 0 && (
                             <p className="text-xs text-blue-700 mb-2" data-testid="booking-fee-breakdown">
-                              ${partialAmount.toFixed(2)} deposit + ${bookingFeeNow.toFixed(2)} booking fee ({bookingFeePercentLabel(bookingFeePercent)})
+                              ${partialAmount.toFixed(2)} deposit + ${bookingFeeNow.toFixed(2)} {feeLinesLabel(bookingFeeLines)}
                             </p>
                           )}
                           <p className="text-xs text-blue-700">
@@ -2886,7 +2897,7 @@ const BookPackage: React.FC = () => {
                           </p>
                           {bookingFeeNow > 0 && (
                             <p className="text-xs text-gray-600 mt-1" data-testid="booking-fee-breakdown">
-                              ${finalTotal.toFixed(2)} + ${bookingFeeNow.toFixed(2)} booking fee ({bookingFeePercentLabel(bookingFeePercent)})
+                              ${finalTotal.toFixed(2)} + ${bookingFeeNow.toFixed(2)} {feeLinesLabel(bookingFeeLines)}
                             </p>
                           )}
                         </div>
@@ -2962,7 +2973,7 @@ const BookPackage: React.FC = () => {
                     variant="primary"
                     size="md"
                     onClick={(e) => handlePayNow(e)}
-                    disabled={isProcessingPayment || bookingFeeLoading || specialChecking || specialCheckFailed || promoStale || !cardComplete || firstMissingRequired(customFields, customFieldAnswers) !== null}
+                    disabled={isProcessingPayment || feeBreakdownLoading || specialChecking || specialCheckFailed || promoStale || !cardComplete || firstMissingRequired(customFields, customFieldAnswers) !== null}
                     className="flex items-center justify-center flex-1 sm:flex-initial"
                   >
                     {isProcessingPayment ? (
@@ -3202,7 +3213,7 @@ const BookPackage: React.FC = () => {
               {feeBreakdown && feeBreakdown.fees.length > 0 && (
                 <PriceBreakdownDisplay breakdown={feeBreakdown} compact className="pt-1" />
               )}
-              <BookingFeeRow fee={bookingFeeNow} percent={bookingFeePercent} className="pt-0.5" />
+              <BookingFeeRow lines={bookingFeeLines} className="pt-0.5" />
               
               <div className="bg-gradient-to-r from-blue-800 to-blue-900 rounded-xl p-3.5 mt-2">
                 <div className="flex justify-between items-center">
@@ -3492,7 +3503,7 @@ const BookPackage: React.FC = () => {
                 {feeBreakdown && feeBreakdown.fees.length > 0 && (
                   <PriceBreakdownDisplay breakdown={feeBreakdown} compact className="pt-1" />
                 )}
-                <BookingFeeRow fee={bookingFeeNow} percent={bookingFeePercent} className="pt-0.5" />
+                <BookingFeeRow lines={bookingFeeLines} className="pt-0.5" />
 
                 <div className="bg-gradient-to-r from-blue-800 to-blue-900 rounded-xl p-3.5 mt-2">
                   <div className="flex justify-between items-center">

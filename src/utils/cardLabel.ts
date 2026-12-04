@@ -1,3 +1,5 @@
+import type { BookingFeeLine } from '../types/Payment.types';
+
 export interface CardBearingPayment {
   status?: string | null;
   method?: string | null;
@@ -8,6 +10,7 @@ export interface CardBearingPayment {
   created_at?: string | null;
   amount?: number | string | null;
   booking_fee?: number | string | null;
+  booking_fee_lines?: BookingFeeLine[] | null;
   notes?: string | null;
   id?: number | string | null;
 }

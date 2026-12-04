@@ -45,7 +45,6 @@ export interface Location {
   timezone?: string | null;
   is_active: boolean;
   show_on_main_page?: boolean;
-  booking_fee_percent?: number | string | null;
   created_at: string;
   updated_at: string;
 }
@@ -78,7 +77,6 @@ export interface CreateLocationData {
   timezone?: string;
   is_active?: boolean;
   show_on_main_page?: boolean;
-  booking_fee_percent?: number;
 }
 
 export type UpdateLocationData = Partial<CreateLocationData>;

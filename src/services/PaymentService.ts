@@ -23,7 +23,6 @@ import type {
 } from '../types/Payment.types';
 import { PAYMENT_TYPE } from '../types/Payment.types';
 import { checkoutTokenFor } from '../utils/checkoutTokens';
-import type { BookingFeeRate } from '../utils/bookingFee';
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -78,13 +77,6 @@ export const chargePayment = async (
     }
     throw error;
   }
-};
-
-export const getBookingFeeRate = async (locationId: number): Promise<BookingFeeRate> => {
-  const response = await api.get<{ data?: { percent?: string | number; applies?: boolean } }>('/booking-fee', { params: { location_id: locationId } });
-  const percent = Number(response.data?.data?.percent ?? 0);
-  const safePercent = Number.isFinite(percent) && percent > 0 ? percent : 0;
-  return { percent: safePercent, applies: Boolean(response.data?.data?.applies) && safePercent > 0 };
 };
 
 export const paymentErrorMessage = (error: unknown, fallback: string): string => {

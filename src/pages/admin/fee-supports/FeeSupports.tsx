@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
@@ -40,6 +40,15 @@ import type { FeeSupport, FeeSupportFormData } from '../../../types/FeeSupport.t
 import type { Package as PackageType } from '../../../services/PackageService';
 import type { Attraction } from '../../../services/AttractionService';
 
+const isAddedOnDeposit = (fs: FeeSupport) => fs.add_on_deposit === true || Number(fs.add_on_deposit) === 1;
+
+const feeErrorMessage = (error: unknown, fallback: string): string => {
+  const response = (error as { response?: { status?: number; data?: { message?: string; errors?: Record<string, string[]> } } })?.response;
+  if (response?.status !== 422 && response?.status !== 403) return fallback;
+  const firstError = response.data?.errors ? Object.values(response.data.errors)[0]?.[0] : undefined;
+  return firstError || response.data?.message || fallback;
+};
+
 const FeeSupports: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -80,8 +89,12 @@ const FeeSupports: React.FC = () => {
     entity_ids: [],
     entity_type: initialEntityType !== 'all' ? initialEntityType : 'package',
     applies_to_all: false,
+    add_on_deposit: false,
     is_active: true,
   });
+  const beforeDepositRef = useRef<(Pick<FeeSupportFormData, 'fee_calculation_type' | 'fee_application_type' | 'charge_type' | 'fee_amount'> & {
+    entity: Pick<FeeSupportFormData, 'entity_type' | 'entity_ids' | 'applies_to_all'> | null;
+  }) | null>(null);
 
   const loadFeeSupports = useCallback(async () => {
     try {
@@ -197,8 +210,8 @@ const FeeSupports: React.FC = () => {
       await feeSupportService.toggleStatus(id);
       setFeeSupports(prev => prev.map(fs => fs.id === id ? { ...fs, is_active: !fs.is_active } : fs));
       setToast({ message: 'Status updated', type: 'success' });
-    } catch {
-      setToast({ message: 'Failed to update status', type: 'error' });
+    } catch (error) {
+      setToast({ message: feeErrorMessage(error, 'Failed to update status'), type: 'error' });
     }
   };
 
@@ -273,6 +286,21 @@ const FeeSupports: React.FC = () => {
       ),
     },
     {
+      key: 'add_on_deposit',
+      label: 'Add On Deposit',
+      group: 'Fee Details',
+      sortable: true,
+      sortValue: fs => (isAddedOnDeposit(fs) ? 'Added on deposit' : 'In order total'),
+      exportValue: fs => (isAddedOnDeposit(fs) ? 'Added on deposit' : 'In order total'),
+      render: fs => (isAddedOnDeposit(fs)
+        ? (
+          <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-${themeColor}-100 text-${fullColor}`}>
+            Added on deposit
+          </span>
+        )
+        : <span className="text-xs text-gray-500">In order total</span>),
+    },
+    {
       key: 'entity_type',
       label: 'Entity Type',
       group: 'Applies To',
@@ -313,7 +341,7 @@ const FeeSupports: React.FC = () => {
       sortable: true,
       sortValue: fs => (fs.is_active ? 'Active' : 'Inactive'),
       exportValue: fs => (fs.is_active ? 'Active' : 'Inactive'),
-      render: fs => (
+      render: fs => (isCompanyAdmin ? (
         <button
           onClick={() => handleToggleStatus(fs.id)}
           className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium cursor-pointer transition-colors ${fs.is_active ? `bg-${themeColor}-100 text-${fullColor} hover:bg-${themeColor}-200` : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
@@ -321,7 +349,12 @@ const FeeSupports: React.FC = () => {
           <Power className="w-3 h-3" />
           {fs.is_active ? 'Active' : 'Inactive'}
         </button>
-      ),
+      ) : (
+        <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium ${fs.is_active ? `bg-${themeColor}-100 text-${fullColor}` : 'bg-gray-100 text-gray-500'}`}>
+          <Power className="w-3 h-3" />
+          {fs.is_active ? 'Active' : 'Inactive'}
+        </span>
+      )),
     },
     {
       key: 'created_at',
@@ -449,8 +482,8 @@ const FeeSupports: React.FC = () => {
       setFeeSupports(prev => prev.filter(fs => fs.id !== id));
       table.setSelectedIds(table.selectedIds.filter(x => x !== String(id)));
       setToast({ message: 'Fee support deleted', type: 'success' });
-    } catch {
-      setToast({ message: 'Failed to delete fee support', type: 'error' });
+    } catch (error) {
+      setToast({ message: feeErrorMessage(error, 'Failed to delete fee support'), type: 'error' });
     }
   };
 
@@ -463,8 +496,8 @@ const FeeSupports: React.FC = () => {
       setFeeSupports(prev => prev.filter(fs => !ids.includes(fs.id)));
       table.clearSelection();
       setToast({ message: `${ids.length} fee support(s) deleted`, type: 'success' });
-    } catch {
-      setToast({ message: 'Failed to delete fee supports', type: 'error' });
+    } catch (error) {
+      setToast({ message: feeErrorMessage(error, 'Failed to delete fee supports'), type: 'error' });
     }
   };
 
@@ -484,6 +517,7 @@ const FeeSupports: React.FC = () => {
 
   const openCreateModal = () => {
     setEditingFeeSupport(null);
+    beforeDepositRef.current = null;
     setForm({
       company_id: currentUser?.company_id || 1,
       location_id: isCompanyAdmin ? null : userLocationId,
@@ -494,6 +528,7 @@ const FeeSupports: React.FC = () => {
       fee_application_type: 'additive',
       entity_ids: [],
       applies_to_all: false,
+      add_on_deposit: false,
       entity_type: initialEntityType !== 'all' ? initialEntityType : 'package',
       is_active: true,
     });
@@ -502,6 +537,7 @@ const FeeSupports: React.FC = () => {
 
   const openEditModal = (fs: FeeSupport) => {
     setEditingFeeSupport(fs);
+    beforeDepositRef.current = null;
     setForm({
       company_id: fs.company_id,
       location_id: fs.location_id,
@@ -512,6 +548,7 @@ const FeeSupports: React.FC = () => {
       fee_application_type: fs.fee_application_type,
       entity_ids: fs.entity_ids || [],
       applies_to_all: fs.applies_to_all ?? false,
+      add_on_deposit: isAddedOnDeposit(fs),
       entity_type: fs.entity_type,
       is_active: fs.is_active,
     });
@@ -521,16 +558,65 @@ const FeeSupports: React.FC = () => {
   const closeModal = () => {
     setShowModal(false);
     setEditingFeeSupport(null);
+    beforeDepositRef.current = null;
+  };
+
+  const keepChosenItems = () => {
+    if (beforeDepositRef.current) {
+      beforeDepositRef.current = { ...beforeDepositRef.current, entity: null };
+    }
   };
 
   const handleFormChange = (field: keyof FeeSupportFormData, value: unknown) => {
     setForm(prev => ({ ...prev, [field]: value }));
     if (field === 'entity_type') {
+      keepChosenItems();
       setForm(prev => ({ ...prev, entity_ids: [] }));
     }
   };
 
+  const setAddOnDeposit = (addOnDeposit: boolean) => {
+    if (addOnDeposit === form.add_on_deposit) return;
+    const remembered = beforeDepositRef.current;
+    beforeDepositRef.current = addOnDeposit
+      ? {
+        fee_calculation_type: form.fee_calculation_type,
+        fee_application_type: form.fee_application_type,
+        charge_type: form.charge_type,
+        fee_amount: form.fee_amount,
+        entity: form.entity_type === 'membership'
+          ? { entity_type: form.entity_type, entity_ids: form.entity_ids, applies_to_all: form.applies_to_all }
+          : null,
+      }
+      : null;
+    setForm(prev => {
+      if (addOnDeposit) {
+        return {
+          ...prev,
+          add_on_deposit: true,
+          fee_calculation_type: 'percentage',
+          fee_application_type: 'additive',
+          charge_type: 'fee',
+          entity_type: prev.entity_type === 'membership' ? 'package' : prev.entity_type,
+          entity_ids: prev.entity_type === 'membership' ? [] : prev.entity_ids,
+          applies_to_all: prev.entity_type === 'membership' ? false : prev.applies_to_all,
+        };
+      }
+      if (!remembered) return { ...prev, add_on_deposit: false };
+      return {
+        ...prev,
+        fee_calculation_type: remembered.fee_calculation_type,
+        fee_application_type: remembered.fee_application_type,
+        charge_type: remembered.charge_type,
+        fee_amount: remembered.fee_amount,
+        ...(remembered.entity ?? {}),
+        add_on_deposit: false,
+      };
+    });
+  };
+
   const toggleEntity = (entityId: number) => {
+    keepChosenItems();
     setForm(prev => ({
       ...prev,
       entity_ids: prev.entity_ids.includes(entityId)
@@ -540,6 +626,7 @@ const FeeSupports: React.FC = () => {
   };
 
   const toggleSelectAllEntities = () => {
+    keepChosenItems();
     const entityList = form.entity_type === 'package' ? packages
       : form.entity_type === 'event' ? events
       : form.entity_type === 'membership' ? membershipPlans
@@ -558,13 +645,28 @@ const FeeSupports: React.FC = () => {
       setToast({ message: 'Fee name is required', type: 'error' });
       return;
     }
-    if (form.fee_amount <= 0) {
-      setToast({ message: 'Fee amount must be greater than 0', type: 'error' });
-      return;
-    }
-    if (form.fee_calculation_type === 'percentage' && form.fee_amount > 100) {
-      setToast({ message: 'Percentage fee cannot exceed 100%', type: 'error' });
-      return;
+    if (form.add_on_deposit) {
+      if (!(form.fee_amount > 0)) {
+        setToast({ message: 'Enter a percentage above 0.', type: 'error' });
+        return;
+      }
+      if (form.fee_amount > 10) {
+        setToast({ message: 'A fee added on the deposit can be at most 10%.', type: 'error' });
+        return;
+      }
+      if (Math.abs(Math.round(form.fee_amount * 100) - form.fee_amount * 100) > 1e-6) {
+        setToast({ message: 'Use at most two decimals, like 3.5 or 3.25.', type: 'error' });
+        return;
+      }
+    } else {
+      if (form.fee_amount <= 0) {
+        setToast({ message: 'Fee amount must be greater than 0', type: 'error' });
+        return;
+      }
+      if (form.fee_calculation_type === 'percentage' && form.fee_amount > 100) {
+        setToast({ message: 'Percentage fee cannot exceed 100%', type: 'error' });
+        return;
+      }
     }
     if (!form.applies_to_all && form.entity_ids.length === 0) {
       setToast({ message: 'Please select at least one entity, or apply the fee to all of them', type: 'error' });
@@ -583,8 +685,7 @@ const FeeSupports: React.FC = () => {
       closeModal();
       loadFeeSupports();
     } catch (error: unknown) {
-      const errMsg = error instanceof Error ? error.message : 'Failed to save fee support';
-      setToast({ message: errMsg, type: 'error' });
+      setToast({ message: feeErrorMessage(error, 'Failed to save fee support'), type: 'error' });
     } finally {
       setSaving(false);
     }
@@ -636,15 +737,20 @@ const FeeSupports: React.FC = () => {
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">Fee Supports</h1>
             <p className="text-gray-600 mt-1">Manage additional fees for packages, attractions, events, and memberships</p>
+            {!isCompanyAdmin && (
+              <p className="text-sm text-gray-500 mt-1">Only company admins can add or change fees.</p>
+            )}
           </div>
         </div>
         <div className="mt-4 sm:mt-0 flex gap-2">
           <StandardButton variant="secondary" size="md" icon={Download} onClick={exportToCsv}>
             Export CSV
           </StandardButton>
-          <StandardButton variant="primary" size="md" icon={Plus} onClick={openCreateModal}>
-            Create Fee
-          </StandardButton>
+          {isCompanyAdmin && (
+            <StandardButton variant="primary" size="md" icon={Plus} onClick={openCreateModal}>
+              Create Fee
+            </StandardButton>
+          )}
         </div>
       </div>
 
@@ -676,16 +782,18 @@ const FeeSupports: React.FC = () => {
         onRefresh={loadFeeSupports}
       />
 
-      <BulkActionsBar table={table} itemLabel="fee support(s)">
-        <StandardButton variant="danger" size="sm" icon={Trash2} onClick={handleBulkDelete}>
-          Delete Selected
-        </StandardButton>
-      </BulkActionsBar>
+      {isCompanyAdmin && (
+        <BulkActionsBar table={table} itemLabel="fee support(s)">
+          <StandardButton variant="danger" size="sm" icon={Trash2} onClick={handleBulkDelete}>
+            Delete Selected
+          </StandardButton>
+        </BulkActionsBar>
+      )}
 
       <AdminDataTable
         table={table}
         loading={loading && feeSupports.length === 0}
-        selectable
+        selectable={isCompanyAdmin}
         itemLabel="fee supports"
         emptyState={(
           <div>
@@ -694,7 +802,7 @@ const FeeSupports: React.FC = () => {
           </div>
         )}
         rowClassName={fs => (table.selectedIds.includes(String(fs.id)) ? `bg-${themeColor}-50` : '')}
-        renderActions={fs => (
+        renderActions={isCompanyAdmin ? (fs => (
           <div className="flex items-center justify-end gap-1">
             <button
               onClick={() => openEditModal(fs)}
@@ -711,7 +819,7 @@ const FeeSupports: React.FC = () => {
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
-        )}
+        )) : undefined}
       />
 
       {showModal && (
@@ -769,13 +877,47 @@ const FeeSupports: React.FC = () => {
                   </h4>
                   <p className="text-xs text-gray-400 mb-4">Define the fee amount and how it’s calculated.</p>
 
+                  <div className="mb-4">
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Add on deposit?</label>
+                    <div className="space-y-2">
+                      {[
+                        { value: false, label: 'No', hint: 'Added to the order total, like your Venue Fee. Paid with the balance, or right away when the guest pays in full.' },
+                        { value: true, label: 'Yes', hint: 'A percentage of what the guest pays online by card: the deposit, a full payment, or a balance paid online. Shown at checkout and charged with that payment. Never charged at the desk.' },
+                      ].map(option => (
+                        <label
+                          key={option.label}
+                          className={`flex items-start gap-3 rounded-lg border bg-gray-50 p-3 cursor-pointer ${form.add_on_deposit === option.value ? `border-${themeColor}-500` : 'border-gray-200'}`}
+                        >
+                          <input
+                            type="radio"
+                            name="add_on_deposit"
+                            checked={form.add_on_deposit === option.value}
+                            onChange={() => setAddOnDeposit(option.value)}
+                            className="mt-0.5"
+                          />
+                          <span>
+                            <span className="block text-sm font-medium text-gray-800">{option.label}</span>
+                            <span className="block text-xs text-gray-500">{option.hint}</span>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                    {form.add_on_deposit && (
+                      <p className="text-xs text-amber-700 mt-2">
+                        Card networks count a fee charged only on card payments as a surcharge, which has its own rules (for example a 3% cap on
+                        Visa, no surcharge on debit cards, and limits in some states). Check with your card processor before turning it on.
+                      </p>
+                    )}
+                  </div>
+
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-2">Calculation</label>
                       <select
                         value={form.fee_calculation_type}
                         onChange={(e) => handleFormChange('fee_calculation_type', e.target.value)}
-                        className={`w-full border border-gray-200 rounded-lg px-4 py-2.5 focus:ring-2 focus:ring-${themeColor}-500 focus:border-${themeColor}-500 outline-none`}
+                        disabled={form.add_on_deposit}
+                        className={`w-full border border-gray-200 rounded-lg px-4 py-2.5 focus:ring-2 focus:ring-${themeColor}-500 focus:border-${themeColor}-500 outline-none disabled:opacity-60 disabled:cursor-not-allowed`}
                       >
                         <option value="fixed">Fixed ($)</option>
                         <option value="percentage">Percentage (%)</option>
@@ -791,9 +933,9 @@ const FeeSupports: React.FC = () => {
                         </div>
                         <input
                           type="number"
-                          step="0.01"
+                          step={form.add_on_deposit ? 'any' : '0.01'}
                           min="0"
-                          max={form.fee_calculation_type === 'percentage' ? '100' : undefined}
+                          max={!form.add_on_deposit && form.fee_calculation_type === 'percentage' ? '100' : undefined}
                           value={form.fee_amount}
                           onChange={(e) => handleFormChange('fee_amount', parseFloat(e.target.value) || 0)}
                           className={`w-full pl-9 border border-gray-200 rounded-lg py-2.5 focus:ring-2 focus:ring-${themeColor}-500 focus:border-${themeColor}-500 outline-none`}
@@ -808,7 +950,8 @@ const FeeSupports: React.FC = () => {
                     <select
                       value={form.charge_type}
                       onChange={(e) => handleFormChange('charge_type', e.target.value)}
-                      className={`w-full border border-gray-200 rounded-lg px-4 py-2.5 focus:ring-2 focus:ring-${themeColor}-500 focus:border-${themeColor}-500 outline-none`}
+                      disabled={form.add_on_deposit}
+                      className={`w-full border border-gray-200 rounded-lg px-4 py-2.5 focus:ring-2 focus:ring-${themeColor}-500 focus:border-${themeColor}-500 outline-none disabled:opacity-60 disabled:cursor-not-allowed`}
                     >
                       <option value="fee">Customer fee</option>
                       <option value="tax">Tax</option>
@@ -821,7 +964,8 @@ const FeeSupports: React.FC = () => {
                     <select
                       value={form.fee_application_type}
                       onChange={(e) => handleFormChange('fee_application_type', e.target.value)}
-                      className={`w-full border border-gray-200 rounded-lg px-4 py-2.5 focus:ring-2 focus:ring-${themeColor}-500 focus:border-${themeColor}-500 outline-none`}
+                      disabled={form.add_on_deposit}
+                      className={`w-full border border-gray-200 rounded-lg px-4 py-2.5 focus:ring-2 focus:ring-${themeColor}-500 focus:border-${themeColor}-500 outline-none disabled:opacity-60 disabled:cursor-not-allowed`}
                     >
                       <option value="additive">Additive (added on top)</option>
                       <option value="inclusive">Inclusive (included in price)</option>
@@ -829,9 +973,9 @@ const FeeSupports: React.FC = () => {
                   </div>
 
                   <div className={`mt-3 bg-${themeColor}-50 border border-${themeColor}-100 rounded-lg p-3 text-sm`}>
-                    <span className="text-gray-600">Preview ($100): </span>
+                    <span className="text-gray-600">{form.add_on_deposit ? 'Preview ($100 paid online): ' : 'Preview ($100): '}</span>
                     <span className={`text-${fullColor} font-semibold`}>+${previewFeeAmount.toFixed(2)}</span>
-                    <span className="text-gray-500 ml-2">= ${previewTotal.toFixed(2)} total</span>
+                    <span className="text-gray-500 ml-2">= ${previewTotal.toFixed(2)} {form.add_on_deposit ? 'charged to the card' : 'total'}</span>
                   </div>
                 </div>
 
@@ -851,7 +995,7 @@ const FeeSupports: React.FC = () => {
                       <option value="package">Packages</option>
                       <option value="attraction">Attractions</option>
                       <option value="event">Events</option>
-                      <option value="membership">Membership Plans</option>
+                      <option value="membership" disabled={form.add_on_deposit}>Membership Plans</option>
                     </select>
                   </div>
 
@@ -860,7 +1004,11 @@ const FeeSupports: React.FC = () => {
                       <input
                         type="checkbox"
                         checked={form.applies_to_all}
-                        onChange={e => setForm(prev => ({ ...prev, applies_to_all: e.target.checked }))}
+                        onChange={e => {
+                          keepChosenItems();
+                          const checked = e.target.checked;
+                          setForm(prev => ({ ...prev, applies_to_all: checked }));
+                        }}
                         className="mt-0.5 rounded border-gray-300"
                       />
                       <span>

@@ -33,8 +33,7 @@ import LoadingSpinner from '../../components/ui/LoadingSpinner';
 import SiteFooter from '../../components/customer/SiteFooter';
 import { useStorefrontBrand } from '../../hooks/useStorefrontBrand';
 import BookingFeeRow from '../../components/payments/BookingFeeRow';
-import { useBookingFeeRate } from '../../hooks/useBookingFeeRate';
-import { bookingFeeFor, withBookingFee } from '../../utils/bookingFee';
+import { paymentFeesForOrder, sumFeeLines, withBookingFee } from '../../utils/bookingFee';
 
 const money = (value: number) => `$${value.toFixed(2)}`;
 
@@ -57,7 +56,6 @@ const Cart = () => {
   );
   const cartLocationId = items[0]?.locationId ?? null;
   const { locations: storefrontLocations } = useStorefrontLocations();
-  const { rate: bookingFeeRate } = useBookingFeeRate(cartLocationId);
   const backTo = useMemo(() => {
     const match = storefrontLocations.find(l => l.id === cartLocationId);
     return match?.slug && (match.show_on_main_page || hasStaffSession()) ? `/${match.slug}` : '/';
@@ -115,7 +113,7 @@ const Cart = () => {
     setQuoting(true);
     setQuoteError(null);
     try {
-      const next = await ticketOrderService.quote(items);
+      const next = await ticketOrderService.quote(items, true, true);
       if (seq === quoteSeq.current) setQuote(next);
     } catch (error) {
       if (seq === quoteSeq.current) {
@@ -155,9 +153,10 @@ const Cart = () => {
   }
 
   const lineFor = (position: number) => quote?.lines.find(l => l.position === position);
-  const bookingFee = quote
-    ? bookingFeeFor(bookingFeeRate, quote.total_amount, quote.total_amount, quote.lines.flatMap(l => l.applied_fees ?? []))
-    : 0;
+  const bookingFeeLines = quote
+    ? paymentFeesForOrder(quote.lines, quote.payment_fees_apply === true, quote.total_amount, quote.total_amount)
+    : [];
+  const bookingFee = sumFeeLines(bookingFeeLines);
   const missingSchedule = items.some(i => i.type === 'attraction' && (!i.scheduledDate || !i.scheduledTime));
   const venueUnavailable = storefrontLocations.find(l => l.id === cartLocationId)?.show_on_main_page === false && !hasStaffSession();
 
@@ -393,7 +392,7 @@ const Cart = () => {
                       <dd className="text-gray-900 tabular-nums">{money(quote.fee_total)}</dd>
                     </div>
                   )}
-                  <BookingFeeRow fee={bookingFee} percent={bookingFeeRate?.percent ?? 0} />
+                  <BookingFeeRow lines={bookingFeeLines} />
                   <div className="flex justify-between pt-3 border-t border-gray-100">
                     <dt className="font-bold text-gray-900">Total</dt>
                     <dd className="text-xl font-extrabold text-gray-900 tabular-nums">{money(withBookingFee(quote.total_amount, bookingFee))}</dd>

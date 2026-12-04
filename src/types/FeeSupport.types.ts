@@ -1,3 +1,4 @@
+import type { PaymentFeeRate } from '../utils/bookingFee';
 
 export interface FeeSupport {
   id: number;
@@ -11,6 +12,7 @@ export interface FeeSupport {
   entity_ids: number[];
   entity_type: 'package' | 'attraction' | 'event' | 'membership';
   applies_to_all?: boolean;
+  add_on_deposit: boolean;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -29,6 +31,7 @@ export interface FeeSupportFormData {
   entity_ids: number[];
   entity_type: 'package' | 'attraction' | 'event' | 'membership';
   applies_to_all: boolean;
+  add_on_deposit: boolean;
   is_active: boolean;
 }
 
@@ -63,6 +66,8 @@ export interface FeeBreakdown {
   displayed_base_price: number;
   fees: FeeBreakdownItem[];
   total: number;
+  payment_fees?: PaymentFeeRate[];
+  payment_fees_apply?: boolean;
 }
 
 export interface FeeSupportListFilters {

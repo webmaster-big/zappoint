@@ -1,5 +1,5 @@
 
-import type { PaymentPayableType, PaymentBooking, PaymentAttractionPurchase } from './Payment.types';
+import type { PaymentPayableType, PaymentBooking, PaymentAttractionPurchase, BookingFeeLine } from './Payment.types';
 
 export interface PaymentsPagePayment {
   id: number;
@@ -9,6 +9,7 @@ export interface PaymentsPagePayment {
   location_id: number;
   amount: number;
   booking_fee?: number;
+  booking_fee_lines?: BookingFeeLine[] | null;
   currency: string;
   method: 'card' | 'cash' | 'authorize.net' | 'in-store';
   status: 'pending' | 'completed' | 'failed' | 'refunded' | 'voided';

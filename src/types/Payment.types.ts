@@ -9,6 +9,13 @@ export const PAYMENT_TYPE = {
 
 export type PaymentPayableType = typeof PAYMENT_TYPE[keyof typeof PAYMENT_TYPE];
 
+export interface BookingFeeLine {
+  fee_support_id: number;
+  fee_name: string;
+  percent: string | number;
+  amount: number;
+}
+
 export interface PaymentOpaqueData {
   dataDescriptor: string;
   dataValue: string;
@@ -162,6 +169,7 @@ export interface Payment {
   location_id: number;
   amount: number;
   booking_fee?: number | string | null;
+  booking_fee_lines?: BookingFeeLine[] | null;
   reverses_payment_id?: number | null;
   currency: string;
   method: PaymentMethod;

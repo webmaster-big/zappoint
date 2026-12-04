@@ -1,4 +1,5 @@
 import type { CardBearingPayment } from '../utils/cardLabel';
+import type { PaymentFeeRate } from '../utils/bookingFee';
 import axios from 'axios';
 import { API_BASE_URL, getStoredUser } from '../utils/storage';
 import { fetchAllPages } from '../utils/fetchAllPages';
@@ -80,6 +81,7 @@ export interface QuoteLine {
   total_amount: number;
   scheduled_date?: string | null;
   scheduled_time?: string | null;
+  payment_fees?: PaymentFeeRate[];
 }
 
 export interface CartQuote {
@@ -91,6 +93,7 @@ export interface CartQuote {
   total_amount: number;
   item_count: number;
   ticket_count: number;
+  payment_fees_apply?: boolean;
 }
 
 export interface OrderLine {
@@ -288,9 +291,10 @@ const ticketOrderService = {
     }
   },
 
-  async quote(items: CartItem[], asStaff = false): Promise<CartQuote> {
+  async quote(items: CartItem[], asStaff = false, respectBlockedPeriods = false): Promise<CartQuote> {
     try {
-      const { data } = await api.post('/ticket-orders/quote', { items: toApiItems(items) }, asStaff ? { headers: authHeaders() } : undefined);
+      const body = respectBlockedPeriods ? { items: toApiItems(items), respect_blocked_periods: true } : { items: toApiItems(items) };
+      const { data } = await api.post('/ticket-orders/quote', body, asStaff ? { headers: authHeaders() } : undefined);
       return data.data as CartQuote;
     } catch (error) {
       throw new Error(messageFrom(error, 'We could not price your cart just now.'));
