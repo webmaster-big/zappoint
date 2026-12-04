@@ -30,6 +30,7 @@ import { useThemeColor } from '../../../hooks/useThemeColor';
 import { useLocationScope } from '../../../contexts/LocationContext';
 import { getStoredUser } from '../../../utils/storage';
 import { escapeRoomGameLabel, formatDateLong, formatDateTimeET } from '../../../utils/timeFormat';
+import { michiganTodayKey } from '../../../utils/dashboardTimeframe';
 import { countLabel, participantsCoveredLabel, peopleOnForm } from '../../../utils/waiverCoverage';
 import waiverService from '../../../services/waiverService';
 import { digitsOnly } from '../../../utils/bookingSearch';
@@ -136,8 +137,14 @@ const WaiversSearch = () => {
   const [scopeTimeframe, setScopeTimeframe] = useState<WaiverScope>(dashboardTimeframe);
   const [periodSummary, setPeriodSummary] = useState<WaiverPeriodSummary | null>(null);
   const summaryRequest = useRef(0);
+  const listRequest = useRef(0);
+  const listInFlight = useRef(false);
+  const shownScope = useRef<string | null>(null);
+  const freshDay = useRef<string | null>(null);
+  const [freshScope, setFreshScope] = useState<string | null>(null);
   const [customFrom, setCustomFrom] = useState<string>(todayStr());
   const [customTo, setCustomTo] = useState<string>(todayStr());
+  const currentScope = [scopeTimeframe, customFrom, customTo, scopeStatus, effectiveLocationId ?? ''].join('|');
 
   const [autoRefresh, setAutoRefresh] = useState(false);
   const refreshTimer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -181,6 +188,9 @@ const WaiversSearch = () => {
   const refreshSeconds = settings?.search_auto_refresh_seconds || 30;
 
   const load = useCallback(async (force = false) => {
+    const listCall = ++listRequest.current;
+    const requestDay = michiganTodayKey();
+    listInFlight.current = true;
     try {
       // A forced read is a refresh of rows already on screen — auto-refresh fires every 30s, and
       // dropping the table into a spinner that often is the exact stutter this screen was slow for.
@@ -219,24 +229,35 @@ const WaiversSearch = () => {
       // when yesterday's rows are already on disk and only the tail has changed.
       if (!force) {
         const cached = await waiverCacheService.getCachedWaivers(base);
+        if (listCall !== listRequest.current) return;
         if (cached && cached.length > 0) {
           setWaivers(cached);
+          shownScope.current = currentScope;
           setLoading(false);
         }
       }
 
-      // Auto-refresh asks for the network on purpose — going through the staleness window would
-      // make a 30s timer a no-op against a 60s cache and quietly disable the toggle.
-      const fresh = force
-        ? await waiverCacheService.forceRefresh(base)
-        : await waiverCacheService.fetchAndCacheWaivers(base);
+      const fresh = await waiverCacheService.forceRefresh(base);
+      if (listCall !== listRequest.current) return;
       setWaivers(fresh);
+      shownScope.current = currentScope;
+      freshDay.current = requestDay;
+      setFreshScope(currentScope);
     } catch {
-      setToast({ message: 'Failed to load waivers', type: 'error' });
+      if (listCall === listRequest.current) {
+        setToast({ message: 'Failed to load waivers', type: 'error' });
+        if (shownScope.current !== currentScope) {
+          setWaivers([]);
+          shownScope.current = currentScope;
+        }
+      }
     } finally {
-      setLoading(false);
+      if (listCall === listRequest.current) {
+        setLoading(false);
+        listInFlight.current = false;
+      }
     }
-  }, [scopeStatus, scopeTimeframe, customFrom, customTo, effectiveLocationId]);
+  }, [scopeStatus, scopeTimeframe, customFrom, customTo, effectiveLocationId, currentScope]);
 
   useEffect(() => {
     load();
@@ -248,7 +269,9 @@ const WaiversSearch = () => {
 
   useEffect(() => {
     if (autoRefresh && refreshSeconds > 0) {
-      refreshTimer.current = setInterval(() => load(true), refreshSeconds * 1000);
+      refreshTimer.current = setInterval(() => {
+        if (!listInFlight.current) load(true);
+      }, refreshSeconds * 1000);
     }
     return () => {
       if (refreshTimer.current) clearInterval(refreshTimer.current);
@@ -540,12 +563,22 @@ const WaiversSearch = () => {
   };
 
   const handleExport = () => {
+    if (loading || freshScope !== currentScope) {
+      setToast({ message: 'The list for this period has not finished loading. Wait a moment or press refresh, then export again.', type: 'info' });
+      return;
+    }
+    if (scopeTimeframe !== 'all_time' && scopeTimeframe !== 'custom' && freshDay.current !== michiganTodayKey()) {
+      setToast({ message: 'This list was loaded on an earlier day. Loading today’s list now — export again when it finishes.', type: 'info' });
+      setFreshScope(null);
+      void load();
+      return;
+    }
     if (!table.filteredRows.length) {
       setToast({ message: 'Nothing to export for this filter.', type: 'info' });
       return;
     }
     exportTableCsv({
-      filename: `waivers-${scopeLabel}-${new Date().toISOString().split('T')[0]}.csv`,
+      filename: `waivers-${scopeLabel}-${michiganTodayKey()}.csv`,
       columns,
       rows: table.filteredRows,
       extraColumns: [
@@ -796,6 +829,11 @@ const WaiversSearch = () => {
           table={table}
           searchPlaceholder="Search waivers by name, email, phone, minor, reference…"
           onRefresh={() => load(true)}
+          filterPanelExtra={scopeTimeframe !== 'all_time' ? (
+            <p className="text-xs text-gray-500 self-end" data-testid="signed-date-scope-note">
+              Signed date only searches the visit period chosen above. To search every signed date, set Visit period to All Time.
+            </p>
+          ) : undefined}
           actions={
             <StandardButton variant="secondary" size="sm" icon={Download} onClick={handleExport}>Export</StandardButton>
           }

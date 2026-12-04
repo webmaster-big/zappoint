@@ -4,7 +4,8 @@ const escapeCell = (value: string | number | null | undefined): string => {
   if (value === null || value === undefined) return '';
   if (typeof value === 'number') return String(value);
   let str = String(value);
-  if (/^[=+@\t\r]/.test(str) || (str.startsWith('-') && Number.isNaN(Number(str)))) {
+  const phoneNumber = /^\+\d{7,15}$/.test(str);
+  if ((/^[=+@\t\r]/.test(str) && !phoneNumber) || (str.startsWith('-') && Number.isNaN(Number(str)))) {
     str = "'" + str;
   }
   if (/[",\n\r]/.test(str)) {

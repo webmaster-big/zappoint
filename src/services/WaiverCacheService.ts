@@ -1,5 +1,6 @@
 import waiverService from './waiverService';
 import type { Waiver, WaiverSearchFilters } from '../types/waiver.types';
+import { michiganTodayKey } from '../utils/dashboardTimeframe';
 
 const CACHE_NAME = 'zapzone-waivers-cache-v1';
 const CACHE_METADATA_KEY = '/api/waivers/metadata';
@@ -32,6 +33,7 @@ const signatureFor = (filters: WaiverSearchFilters): string =>
     end_date: filters.end_date ?? null,
     status: filters.status ?? null,
     location_id: filters.location_id ?? null,
+    day: filters.timeframe === 'today' || filters.timeframe === 'last_24h' ? michiganTodayKey() : null,
   });
 
 const keyFor = (signature: string): string =>
@@ -49,9 +51,8 @@ const getStoredUserId = (): number | undefined => {
 };
 
 class WaiverCacheService {
-  private isSyncing = false;
-  private syncPromise: Promise<Waiver[]> | null = null;
-  private syncScheduled = false;
+  private inflight = new Map<string, Promise<Waiver[]>>();
+  private syncScheduled = new Set<string>();
 
   private async getCache(): Promise<Cache | null> {
     if (typeof window === 'undefined' || !('caches' in window)) return null;
@@ -62,10 +63,10 @@ class WaiverCacheService {
     }
   }
 
-  async cacheWaivers(waivers: Waiver[], filters: WaiverSearchFilters): Promise<void> {
+  async cacheWaivers(waivers: Waiver[], filters: WaiverSearchFilters, knownSignature?: string): Promise<void> {
     const cache = await this.getCache();
     if (!cache) return;
-    const signature = signatureFor(filters);
+    const signature = knownSignature ?? signatureFor(filters);
     try {
       await cache.put(
         keyFor(signature),
@@ -123,7 +124,8 @@ class WaiverCacheService {
    * refresh behind it. Only a cold cache waits on the network.
    */
   async fetchAndCacheWaivers(filters: WaiverSearchFilters, forceRefresh = false): Promise<Waiver[]> {
-    if (this.isSyncing && this.syncPromise) return this.syncPromise;
+    const running = this.inflight.get(signatureFor(filters));
+    if (running && !forceRefresh) return running.catch(async () => (await this.getCachedWaivers(filters)) || []);
 
     if (!forceRefresh) {
       const cached = await this.getCachedWaivers(filters);
@@ -133,58 +135,64 @@ class WaiverCacheService {
       }
     }
 
-    return this.syncFromAPI(filters);
+    return this.syncFromAPI(filters).catch(async () => (await this.getCachedWaivers(filters)) || []);
   }
 
-  private async syncFromAPI(filters: WaiverSearchFilters): Promise<Waiver[]> {
-    this.isSyncing = true;
+  private syncFromAPI(filters: WaiverSearchFilters): Promise<Waiver[]> {
+    const signature = signatureFor(filters);
+    const promise = this.fetchAllPages(filters, signature);
+    this.inflight.set(signature, promise);
+    const done = () => {
+      if (this.inflight.get(signature) === promise) this.inflight.delete(signature);
+    };
+    void promise.then(done, done);
+    return promise;
+  }
 
-    this.syncPromise = (async () => {
-      try {
-        // Page one tells us how many there are; the rest go out together. Walking them one at a
-        // time was the whole delay — 3k waivers at 200/page is 16 sequential round-trips, each
-        // paying Laravel boot and ~130ms of eager-loaded query before the next one even starts.
-        const first = await waiverService.list({ ...filters, per_page: PER_PAGE, page: 1 });
-        if (!first.success) return [];
+  private async fetchAllPages(filters: WaiverSearchFilters, signature: string): Promise<Waiver[]> {
+    // Page one tells us how many there are; the rest go out together. Walking them one at a
+    // time was the whole delay — 3k waivers at 200/page is 16 sequential round-trips, each
+    // paying Laravel boot and ~130ms of eager-loaded query before the next one even starts.
+    const first = await waiverService.list({ ...filters, per_page: PER_PAGE, page: 1 });
+    if (!first.success) throw new Error('Waiver list request failed');
 
-        const collected: Waiver[] = [...((first.data.waivers as Waiver[]) || [])];
-        const lastPage = Math.min(first.data.pagination?.last_page ?? 1, MAX_PAGES);
+    const collected: Waiver[] = [...((first.data.waivers as Waiver[]) || [])];
+    const lastPage = Math.min(first.data.pagination?.last_page ?? 1, MAX_PAGES);
 
-        for (let page = 2; page <= lastPage; page += CONCURRENCY) {
-          const batch = [];
-          for (let i = page; i < page + CONCURRENCY && i <= lastPage; i++) {
-            batch.push(waiverService.list({ ...filters, per_page: PER_PAGE, page: i }));
-          }
-          const results = await Promise.all(batch);
-          for (const res of results) {
-            if (res.success) collected.push(...((res.data.waivers as Waiver[]) || []));
-          }
-        }
-
-        await this.cacheWaivers(collected, filters);
-
-        window.dispatchEvent(
-          new CustomEvent('waivers-cache-updated', {
-            detail: { waivers: collected, signature: signatureFor(filters) },
-          }),
-        );
-
-        return collected;
-      } catch {
-        const cached = await this.getCachedWaivers(filters);
-        return cached || [];
-      } finally {
-        this.isSyncing = false;
-        this.syncPromise = null;
+    for (let page = 2; page <= lastPage; page += CONCURRENCY) {
+      const batch = [];
+      for (let i = page; i < page + CONCURRENCY && i <= lastPage; i++) {
+        batch.push(waiverService.list({ ...filters, per_page: PER_PAGE, page: i }));
       }
-    })();
+      const results = await Promise.all(batch);
+      for (const res of results) {
+        if (!res.success) throw new Error('Waiver list request failed');
+        collected.push(...((res.data.waivers as Waiver[]) || []));
+      }
+    }
 
-    return this.syncPromise;
+    const seen = new Set<number>();
+    const unique = collected.filter((waiver) => {
+      if (seen.has(waiver.id)) return false;
+      seen.add(waiver.id);
+      return true;
+    });
+
+    await this.cacheWaivers(unique, filters, signature);
+
+    window.dispatchEvent(
+      new CustomEvent('waivers-cache-updated', {
+        detail: { waivers: unique, signature },
+      }),
+    );
+
+    return unique;
   }
 
   syncInBackground(filters: WaiverSearchFilters): void {
-    if (this.isSyncing || this.syncScheduled) return;
-    this.syncScheduled = true;
+    const signature = signatureFor(filters);
+    if (this.inflight.has(signature) || this.syncScheduled.has(signature)) return;
+    this.syncScheduled.add(signature);
 
     setTimeout(async () => {
       try {
@@ -192,7 +200,7 @@ class WaiverCacheService {
       } catch {
         /* the cached copy stays on screen */
       } finally {
-        this.syncScheduled = false;
+        this.syncScheduled.delete(signature);
       }
     }, 0);
   }
